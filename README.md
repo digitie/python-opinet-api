@@ -435,6 +435,7 @@ from opinet.exceptions import (
     OpinetInvalidParameterError,  # 파라미터 오류 (호출 전)
     OpinetNoDataError,            # 결과 비어있음 (옵션)
     OpinetServerError,            # 5xx, 응답 파싱 실패, 타입 변환 실패
+    OpinetSchemaDriftError,       # 원천 응답 형식 변경(OpinetServerError 하위)
     OpinetNetworkError,           # 네트워크 레벨 오류
 )
 
@@ -462,6 +463,23 @@ asyncio.run(main())
 ```
 
 5xx와 네트워크 오류는 라이브러리 내부에서 exponential backoff로 자동 재시도합니다 (기본 2회). 401/403/429는 즉시 실패시킵니다.
+
+### 원천 형식 변경 감지
+
+오피넷이 응답 필드 이름을 바꾸면 `row.get("옛이름")`이 오류 없이 `None`이 되어 가격·주소·부가시설
+플래그가 조용히 비거나 `False`가 됩니다. 그래서 엔드포인트마다 "모델 필드 → 원천 alias" 표
+(`opinet/client.py`의 `_*_SCHEMA`, 브라우저 수집기의 `_SEARCH_ROW_SCHEMA`)를 두고, 응답(페이지)의
+**모든 행에서** 어떤 필드의 alias가 하나도 없으면 `OpinetSchemaDriftError`를 냅니다. 오류에는
+엔드포인트, 사라진 필드와 alias, 응답에서 처음 보는 키(최대 10개)만 담고 값은 담지 않습니다.
+
+- 값이 빈 것(`""`, `null`)과 일부 행에만 키가 없는 것(희소 필드)은 정상입니다.
+- 새 키가 추가된 것만으로는 실패하지 않습니다.
+- 명세상 통째로 없을 수 있는 키는 검사에서 뺍니다. 예: `aroundAll.do`의 `VAN_ADR`/`NEW_ADR`,
+  브라우저 응답의 `RGN_FRCS_YN`(문서화된 `None`)·`LPG_YN`(`selectVO`로 대신 채움).
+- 브라우저 화면 경로는 결과 행이 있는데 아는 상세 링크 함수(`fn_osPop`/`fnVolatInfowindow`)가 하나도
+  없으면 같은 오류를 냅니다(화면이 함수 이름을 바꾸면 모든 행을 조용히 건너뛰어 "빈 지역"처럼 보이므로).
+- 꼭 필요하면 `OpinetClient(schema_drift="warn")`·`OpinetBrowserCollector(schema_drift="warn")`로
+  경고 로그만 남기게 할 수 있습니다. 기본은 `"raise"`입니다.
 
 ---
 

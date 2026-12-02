@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-02 — 원천 형식 변경 감지
+
+- 공식 API 5종(`avgAllPrice`·`lowTop10`·`aroundAll`·`detailById`(+`OIL_PRICE`)·`areaCode`)과 브라우저
+  수집기 `searRgCircleAjax.do` 응답에 "모델 필드 → 원천 alias" 표를 두고, 응답의 모든 행에서 필드의
+  키가 사라지면 `OpinetSchemaDriftError`(`OpinetServerError` 하위)로 실패한다. 값이 빈 것·일부 행만
+  빠진 것·새 키 추가는 실패가 아니다. 오류에는 값 없이 필드·alias·처음 보는 키만 싣는다.
+- 브라우저 화면(DOM) 경로는 결과 행이 있는데 아는 상세 링크 함수가 하나도 없으면 같은 오류로 실패한다.
+  예전에는 모든 행을 건너뛰고 빈 지역으로 돌려줬다.
+- `OpinetClient`·`OpinetBrowserCollector`·`parse_browser_response`에 `schema_drift="raise"|"warn"`을
+  추가했다. 기본은 `"raise"`.
+
 
 ## 2026-11-23 — 문서 이동이 먼저 폐기한 시각 요청 차단은 실패로 세지 않는다
 

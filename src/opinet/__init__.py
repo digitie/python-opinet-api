@@ -49,6 +49,7 @@ from .exceptions import (
     OpinetNetworkError,
     OpinetNoDataError,
     OpinetRateLimitError,
+    OpinetSchemaDriftError,
     OpinetServerError,
 )
 from .models import AreaCode, AvgPrice, OilPrice, Station, StationDetail
@@ -89,6 +90,7 @@ __all__ = [
     "OpinetNetworkError",
     "OpinetNoDataError",
     "OpinetRateLimitError",
+    "OpinetSchemaDriftError",
     "OpinetServerError",
     "ProductCode",
     "SERVICE_KEY_URL",

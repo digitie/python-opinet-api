@@ -1,5 +1,7 @@
 """오피넷 클라이언트 예외 계층."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 
 
@@ -36,6 +38,35 @@ class OpinetNoDataError(OpinetError):
 
 class OpinetServerError(OpinetError):
     """API 응답이 예기치 않거나 파싱에 실패했을 때의 오류."""
+
+
+class OpinetSchemaDriftError(OpinetServerError):
+    """원천 응답 형식이 바뀌어 선언한 필드의 키가 응답의 모든 행에서 사라졌을 때의 오류.
+
+    값은 담지 않는다. ``missing_fields``는 "모델 필드 → 찾았던 원천 alias 목록",
+    ``unknown_keys``는 응답에서 처음 보는 키(최대 몇 개)다.
+    """
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        missing_fields: Mapping[str, tuple[str, ...]],
+        unknown_keys: tuple[str, ...] = (),
+        row_count: int = 0,
+    ) -> None:
+        missing_text = ", ".join(
+            f"{field}({'|'.join(aliases)})" for field, aliases in missing_fields.items()
+        )
+        unknown_text = ", ".join(unknown_keys) if unknown_keys else "없음"
+        super().__init__(
+            f"{endpoint}: 원천 응답 형식 변경 감지 — {row_count}개 행 모두에 없는 필드: "
+            f"{missing_text}; 처음 보는 키: {unknown_text}"
+        )
+        self.endpoint = endpoint
+        self.missing_fields = dict(missing_fields)
+        self.unknown_keys = tuple(unknown_keys)
+        self.row_count = row_count
 
 
 class OpinetCheckpointBusyError(OpinetServerError):
