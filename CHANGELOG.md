@@ -13,7 +13,10 @@
 - 검증/미검증 구분: 실응답 표본이 없는 표(2026-12-02 현재 전부)는 `verified=False`라 필드가 사라져도
   `OpinetSchemaDriftWarning` 경고만 낸다(메시지 `[미검증]`, `unverified_fields`). transport 유가 수집이
   추측으로 멈추지 않게 한다. 승격 절차는 `src/opinet/_schema.py` 머리말.
-- 모든 형식 변경을 logger `opinet`에 매번 WARNING으로 남긴다(키 이름만).
+- 모든 형식 변경을 logger `opinet`에 매번 남긴다(키 이름만, 기본 WARNING). 지역마다 부르는 브라우저
+  `searRgCircleAjax.do` 표는 실응답 표본을 남길 때까지 미검증 필드만 사라진 경우 INFO로 남긴다.
+- 한 지역(서울 종로구) 화면 조회 1회 실측: 시군구 조회는 `searRgSelect.do` HTML(DOM 경로)로만 응답했고
+  JSON은 오지 않았다. 응답 형식·DOM 행 키(값 없음)를 `tests/fixtures/schema-drift/`에 남겼다.
 - 미승인 키의 `RESULT.OIL: []`은 실제 0건과 구분할 수 없음을 문서화했다(`strict_empty` 기본값은 유지).
 
 

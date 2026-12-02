@@ -254,7 +254,7 @@ def test_browser_json_renamed_address_warns_and_keeps_collecting(region, caplog)
     for row in rows:
         row["ROAD_ADDR"] = row.pop("RD_ADDR")
 
-    with caplog.at_level(logging.WARNING, logger="opinet"):
+    with caplog.at_level(logging.INFO, logger="opinet"):
         with pytest.warns(OpinetSchemaDriftWarning) as recorded:
             stations = parse_browser_response(
                 {"list": rows, "list2": []}, region=region, station_kind="station", query_level="sigungu"
@@ -264,7 +264,27 @@ def test_browser_json_renamed_address_warns_and_keeps_collecting(region, caplog)
     message = str(recorded[0].message)
     assert "searRgCircleAjax.do" in message and "RD_ADDR(RD_ADDR)[미검증]" in message
     assert "ROAD_ADDR" in message and "테스트로" not in message
-    assert "ROAD_ADDR" in caplog.text
+    # 지역마다 부르는 미검증 표라 실응답 표본을 남길 때까지 INFO로만 남긴다.
+    drift_records = [record for record in caplog.records if "searRgCircleAjax.do" in record.getMessage()]
+    assert drift_records and all(record.levelno == logging.INFO for record in drift_records)
+
+
+def test_browser_search_table_logs_info_and_other_tables_warning():
+    assert browser_module._SEARCH_ROW_SCHEMA.unverified_log_level == logging.INFO
+    assert _AVG_PRICE_SCHEMA.unverified_log_level == logging.WARNING
+
+
+def test_recorded_region_search_used_dom_path_not_json():
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).parent / "fixtures" / "schema-drift" / "searRgSelect_seoul_jongno_20261202.json"
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+
+    assert recorded["stations"] > 0
+    assert all(item["url_path"] == "searRgSelect.do" for item in recorded["responses"])
+    # DOM 경로가 만든 행 키는 fn_osPop 인자 목록과 같다.
+    assert set(recorded["dom_station_raw_keys"]) == set(browser_module._OS_POP_FIELDS)
 
 
 def test_browser_json_optional_fields_may_be_absent(region, recwarn):

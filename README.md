@@ -483,7 +483,10 @@ asyncio.run(main())
   멈추지 않게 하기 위함입니다. 승격 절차는 `src/opinet/_schema.py` 머리말에 있습니다.
 - 브라우저 화면(DOM) 경로는 결과 행이 있는데 아는 상세 링크 함수(`fn_osPop`/`fnVolatInfowindow`)가 하나도
   없으면 같은 방식으로 알립니다(미검증 — 빈 결과 화면 모양을 실측하지 못했습니다).
-- 모든 형식 변경은 logger `opinet`에 매번 WARNING으로 남습니다(키 이름만). `warnings` 기본 필터는 같은
+- 2026-12-02 한 지역(서울 종로구) 화면 조회를 1회 실측했더니 시군구 조회는 `searRgSelect.do` HTML(DOM 경로)로만
+  응답했고 `searRgCircleAjax.do` JSON은 오지 않았습니다(`tests/fixtures/schema-drift/`). JSON 표는 그래서 아직
+  미검증이며, 지역마다 불리므로 미검증 필드만 사라진 경우 logger에는 INFO로만 남깁니다.
+- 모든 형식 변경은 logger `opinet`에 매번 남습니다(키 이름만, 기본 WARNING). `warnings` 기본 필터는 같은
   위치의 반복 경고를 한 번만 보이므로 장기 수집기는 이 logger를 보세요.
 - `OpinetClient(schema_drift="warn")`·`OpinetBrowserCollector(schema_drift="warn")`이면 검증 필드도 경고만
   냅니다. 기본은 `"raise"`입니다.

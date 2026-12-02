@@ -122,6 +122,8 @@ _SEARCH_ROW_SCHEMA = ResponseSchema(
     # 미검증: JSON 응답 표본이 없어 fn_osPop 인자 목록으로 만든 표다. 유가 수집을 추측으로
     # 멈추지 않도록 경고만 낸다. 승격 절차는 opinet/_schema.py 머리말.
     verified=False,
+    # 지역마다 부르는 표라 표본을 남길 때까지 logger에는 INFO로만 남긴다(경고 홍수 방지).
+    unverified_log_level=logging.INFO,
     required={
         **{
             name: (name,)

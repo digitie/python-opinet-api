@@ -31,7 +31,13 @@
 4. ``tests/test_schema_drift.py``에 그 표본으로 "지금 원천과 맞는다" 시험을 더한다.
 
 모든 형식 변경은 ``warnings``(기본 필터는 같은 위치의 반복 경고를 한 번만 보인다)와 별도로
-logger ``opinet``에 매번 WARNING으로 남긴다(키 이름만, 값 없음). 장기 수집기는 이 logger를 본다.
+logger ``opinet``에 매번 남긴다(키 이름만, 값 없음). 장기 수집기는 이 logger를 본다. 수준은
+WARNING이고, 지역마다 부르는 브라우저 ``searRgCircleAjax.do`` 표는 실응답 표본을 남길 때까지
+미검증 필드만 사라진 경우 INFO로 남긴다(``ResponseSchema.unverified_log_level``).
+
+2026-12-02 한 지역(서울 종로구) 화면 조회를 1회 실측했더니 시군구 조회는 ``searRgSelect.do`` HTML
+(DOM 경로)로만 응답했고 ``searRgCircleAjax.do`` JSON은 오지 않았다
+(``tests/fixtures/schema-drift/searRgSelect_seoul_jongno_20261202.json``). JSON 표는 그래서 아직 미검증이다.
 """
 
 from __future__ import annotations
@@ -69,6 +75,9 @@ class ResponseSchema:
     optional: tuple[str, ...] = ()
     verified: bool = True
     unverified: frozenset[str] = field(default_factory=frozenset)
+    #: 미검증 필드만 사라졌을 때 logger에 남길 수준. 호출이 잦은 표(브라우저 지역 조회처럼
+    #: 지역마다 부르는 것)는 실응답 표본을 남길 때까지 INFO로 낮춰 경고가 쏟아지지 않게 한다.
+    unverified_log_level: int = logging.WARNING
 
     def __post_init__(self) -> None:
         unknown = set(self.unverified) - set(self.required)
@@ -99,6 +108,7 @@ def report_schema_drift(
     row_count: int,
     unverified: tuple[str, ...],
     mode: SchemaDriftMode,
+    unverified_log_level: int = logging.WARNING,
 ) -> None:
     """형식 변경을 logger에 남기고, 모드·검증 여부에 따라 경고하거나 예외를 낸다."""
     error = OpinetSchemaDriftError(
@@ -109,10 +119,12 @@ def report_schema_drift(
         unverified_fields=unverified,
     )
     message = str(error)
+    only_unverified = len(unverified) == len(missing)
     # 키 이름만 담긴 같은 메시지를 매번 남긴다(warnings 기본 필터는 반복을 한 번만 보인다).
-    logger.warning("%s", message)
+    # 미검증 필드만 사라진 경우는 표가 정한 수준(기본 WARNING)으로 남긴다.
+    logger.log(unverified_log_level if only_unverified else logging.WARNING, "%s", message)
     # 미검증 필드만 사라졌으면 표가 틀렸을 수 있으므로 모드와 무관하게 경고만 낸다.
-    if mode == "warn" or len(unverified) == len(missing):
+    if mode == "warn" or only_unverified:
         warnings.warn(message, OpinetSchemaDriftWarning, stacklevel=3)
         return
     raise error
@@ -151,6 +163,7 @@ def check_schema_drift(
         row_count=row_count,
         unverified=tuple(name for name in missing if not schema.is_verified(name)),
         mode=mode,
+        unverified_log_level=schema.unverified_log_level,
     )
 
 
