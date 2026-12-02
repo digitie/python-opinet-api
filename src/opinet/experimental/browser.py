@@ -29,12 +29,17 @@ from zoneinfo import ZoneInfo
 from .._convert import strip_or_none, to_bool_yn, to_float_or_none
 from ..codes import ProductCode, StationType, is_alddle
 from ..coords import katec_to_wgs84
-from .._schema import ResponseSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
+from .._schema import (
+    ResponseSchema,
+    SchemaDriftMode,
+    check_schema_drift,
+    report_schema_drift,
+    validate_schema_drift_mode,
+)
 from ..exceptions import (
     OpinetAuthError,
     OpinetError,
     OpinetRateLimitError,
-    OpinetSchemaDriftError,
     OpinetServerError,
 )
 from ._browser_checkpoint import BrowserCheckpoint
@@ -114,6 +119,9 @@ _PRODUCT_FIELDS: tuple[tuple[ProductCode, str, str], ...] = (
 # 원천 VO를 쓰므로 파서가 읽는 그 필드들을 선언한다. 응답의 모든 행에서 키가 사라지면 형식 변경이다.
 _SEARCH_ROW_SCHEMA = ResponseSchema(
     endpoint=_SEARCH_ENDPOINT,
+    # 미검증: JSON 응답 표본이 없어 fn_osPop 인자 목록으로 만든 표다. 유가 수집을 추측으로
+    # 멈추지 않도록 경고만 낸다. 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     required={
         **{
             name: (name,)
@@ -990,7 +998,8 @@ def parse_browser_response(
     플래그와 식별자를 보존한다.
 
     파서가 읽는 필드의 키가 응답의 모든 행에서 사라지면 원천 형식 변경으로 보고
-    ``OpinetSchemaDriftError``를 낸다(``schema_drift="warn"``이면 경고 로그만 남긴다).
+    알린다. 이 표는 아직 미검증이라 ``OpinetSchemaDriftWarning`` 경고와 logger ``opinet``
+    기록만 하고 예외는 내지 않는다(검증 필드가 사라지면 ``OpinetSchemaDriftError``).
     """
     select_values = payload.get("selectVO")
     if not isinstance(select_values, Mapping):
@@ -1080,7 +1089,7 @@ class OpinetBrowserCollector:
         self.rng = rng or random.Random()
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path is not None else None
         self.checkpoint_max_age = checkpoint_max_age
-        # 원천 응답·화면 형식이 바뀌면 기본은 OpinetSchemaDriftError로 실패한다.
+        # 원천 응답·화면 형식 변경: 검증 필드면 기본 OpinetSchemaDriftError, 미검증이면 경고만.
         self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self._phase_seconds = {name: 0.0 for name in ("selection", "response", "results")}
 
@@ -1612,16 +1621,15 @@ class OpinetBrowserCollector:
         if records and not stations and unknown_link_functions:
             # 결과 행은 있는데 아는 상세 링크 함수가 하나도 없다. 화면이 링크 함수 이름을 바꾸면
             # 모든 행을 조용히 건너뛰어 "빈 지역"처럼 보이므로 형식 변경으로 다룬다.
-            error = OpinetSchemaDriftError(
+            # 미검증: 빈 결과 행의 화면 모양을 실측하지 못했다. 경고와 logger 기록만 한다.
+            report_schema_drift(
                 endpoint=f"{_PAGE_ENDPOINT} DOM",
-                missing_fields={"station_link": ("fn_osPop", "fnVolatInfowindow")},
-                unknown_keys=tuple(sorted(unknown_link_functions))[:10],
+                missing={"station_link": ("fn_osPop", "fnVolatInfowindow")},
+                unknown=tuple(sorted(unknown_link_functions))[:10],
                 row_count=len(records),
+                unverified=("station_link",),
+                mode=getattr(self, "schema_drift", "raise"),
             )
-            if getattr(self, "schema_drift", "raise") == "warn":
-                _logger.warning("%s", error)
-            else:
-                raise error
         return tuple(stations.values())
 
     async def _search_region_with_retry(

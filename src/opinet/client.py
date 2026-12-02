@@ -27,8 +27,11 @@ _logger = logging.getLogger(__name__)
 
 # ── 응답 형식 표 (opinet-api.md §3, 공식 openApiInfo.do 기준) ───────────────────
 # "모델 필드 → 원천 alias"다. 응답의 모든 행에서 alias가 하나도 없으면 형식 변경으로 본다.
+# 2026-12-02 라이브 표본을 뜨지 못해(키 미승인/쿼터 추정) 모두 미검증이다 — 경고만 낸다.
 _BRAND = ("POLL_DIV_CO", "POLL_DIV_CD")
 _AVG_PRICE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="avgAllPrice.do",
     required={
         "trade_date": ("TRADE_DT",),
@@ -39,6 +42,8 @@ _AVG_PRICE_SCHEMA = ResponseSchema(
     },
 )
 _LOW_TOP_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="lowTop10.do",
     required={
         "uni_id": ("UNI_ID",),
@@ -54,6 +59,8 @@ _LOW_TOP_SCHEMA = ResponseSchema(
     optional=("DISTANCE", "PRODCD", "PRODNM", "TRADE_DT", "TRADE_TM"),
 )
 _AROUND_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="aroundAll.do",
     required={
         "uni_id": ("UNI_ID",),
@@ -69,6 +76,8 @@ _AROUND_SCHEMA = ResponseSchema(
 )
 _STATION_LIST_SCHEMAS = {schema.endpoint: schema for schema in (_LOW_TOP_SCHEMA, _AROUND_SCHEMA)}
 _DETAIL_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="detailById.do",
     required={
         "uni_id": ("UNI_ID",),
@@ -90,6 +99,8 @@ _DETAIL_SCHEMA = ResponseSchema(
     },
 )
 _OIL_PRICE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="detailById.do OIL_PRICE",
     required={
         "product_code": ("PRODCD",),
@@ -99,6 +110,8 @@ _OIL_PRICE_SCHEMA = ResponseSchema(
     },
 )
 _AREA_CODE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
     endpoint="areaCode.do",
     required={"code": ("AREA_CD",), "name": ("AREA_NM",)},
 )
@@ -366,7 +379,8 @@ class OpinetClient:
         rate_limiter: AsyncTokenBucket | None = None,
         schema_drift: SchemaDriftMode = "raise",
     ) -> None:
-        # 원천이 필드 이름을 바꾸면 기본은 OpinetSchemaDriftError로 실패한다. "warn"은 경고 로그만 남긴다.
+        # 검증 필드가 사라지면 기본 OpinetSchemaDriftError, "warn"이면 경고만 낸다.
+        # 미검증 필드(지금은 모든 표)는 모드와 무관하게 경고만 낸다.
         self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self.config = OpinetConfig.from_env(
             api_key=api_key,

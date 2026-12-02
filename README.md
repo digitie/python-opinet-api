@@ -469,17 +469,27 @@ asyncio.run(main())
 오피넷이 응답 필드 이름을 바꾸면 `row.get("옛이름")`이 오류 없이 `None`이 되어 가격·주소·부가시설
 플래그가 조용히 비거나 `False`가 됩니다. 그래서 엔드포인트마다 "모델 필드 → 원천 alias" 표
 (`opinet/client.py`의 `_*_SCHEMA`, 브라우저 수집기의 `_SEARCH_ROW_SCHEMA`)를 두고, 응답(페이지)의
-**모든 행에서** 어떤 필드의 alias가 하나도 없으면 `OpinetSchemaDriftError`를 냅니다. 오류에는
-엔드포인트, 사라진 필드와 alias, 응답에서 처음 보는 키(최대 10개)만 담고 값은 담지 않습니다.
+**모든 행에서** 어떤 필드의 alias가 하나도 없으면 형식 변경으로 봅니다. 알림에는 엔드포인트, 사라진
+필드와 alias, 처음 보는 키(최대 10개)만 담고 값은 담지 않습니다.
 
-- 값이 빈 것(`""`, `null`)과 일부 행에만 키가 없는 것(희소 필드)은 정상입니다.
-- 새 키가 추가된 것만으로는 실패하지 않습니다.
+- 값이 빈 것(`""`, `null`)과 일부 행에만 키가 없는 것(희소 필드), 새 키 추가는 형식 변경이 아닙니다.
 - 명세상 통째로 없을 수 있는 키는 검사에서 뺍니다. 예: `aroundAll.do`의 `VAN_ADR`/`NEW_ADR`,
   브라우저 응답의 `RGN_FRCS_YN`(문서화된 `None`)·`LPG_YN`(`selectVO`로 대신 채움).
-- 브라우저 화면 경로는 결과 행이 있는데 아는 상세 링크 함수(`fn_osPop`/`fnVolatInfowindow`)가 하나도
-  없으면 같은 오류를 냅니다(화면이 함수 이름을 바꾸면 모든 행을 조용히 건너뛰어 "빈 지역"처럼 보이므로).
-- 꼭 필요하면 `OpinetClient(schema_drift="warn")`·`OpinetBrowserCollector(schema_drift="warn")`로
-  경고 로그만 남기게 할 수 있습니다. 기본은 `"raise"`입니다.
+- **검증/미검증**: 실응답 표본으로 확인한 필드가 사라지면 `OpinetSchemaDriftError`(`OpinetServerError`
+  하위, `retryable=False`)를 냅니다. 표본이 없는 미검증 필드만 사라지면 모드와 무관하게
+  `OpinetSchemaDriftWarning` 경고만 냅니다(메시지 `[미검증]`, 예외의 `unverified_fields`).
+  **2026-12-02 현재 모든 표가 미검증입니다** — 공식 API 표는 명세·fixture로, 브라우저 표는 화면
+  `fn_osPop` 인자 목록으로 만들었고 라이브 표본을 뜨지 못했습니다. transport 유가 수집이 추측으로
+  멈추지 않게 하기 위함입니다. 승격 절차는 `src/opinet/_schema.py` 머리말에 있습니다.
+- 브라우저 화면(DOM) 경로는 결과 행이 있는데 아는 상세 링크 함수(`fn_osPop`/`fnVolatInfowindow`)가 하나도
+  없으면 같은 방식으로 알립니다(미검증 — 빈 결과 화면 모양을 실측하지 못했습니다).
+- 모든 형식 변경은 logger `opinet`에 매번 WARNING으로 남습니다(키 이름만). `warnings` 기본 필터는 같은
+  위치의 반복 경고를 한 번만 보이므로 장기 수집기는 이 logger를 보세요.
+- `OpinetClient(schema_drift="warn")`·`OpinetBrowserCollector(schema_drift="warn")`이면 검증 필드도 경고만
+  냅니다. 기본은 `"raise"`입니다.
+- 미승인·쿼터 소진 키에서 오피넷이 `RESULT.OIL: []`을 돌려주면 "정말 0건"과 구분할 수 없습니다.
+  형식 변경 검사는 행이 0개면 판단하지 않으므로 이 경우를 잡지 못합니다. 빈 결과를 오류로 보려면
+  `strict_empty=True`를 쓰세요(기본 `False`는 그대로 둡니다).
 
 ---
 
