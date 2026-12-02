@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ._convert import strip_or_none, to_bool_yn, to_date, to_float_or_none, to_time
 from ._http import AsyncHttpxTransport, _redact
 from ._ratelimit import AsyncTokenBucket
+from ._schema import ResponseSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
 from .config import OpinetConfig
 from .codes import BrandCode, ProductCode, SortOrder, StationType, opinet_sido_to_bjd
 from .coords import katec_to_wgs84, validate_katec_xy, wgs84_to_katec
@@ -23,6 +24,97 @@ if TYPE_CHECKING:
     from .vworld import OpinetSigunguBjdMapping, _VworldDistrictClient
 
 _logger = logging.getLogger(__name__)
+
+# ── 응답 형식 표 (opinet-api.md §3, 공식 openApiInfo.do 기준) ───────────────────
+# "모델 필드 → 원천 alias"다. 응답의 모든 행에서 alias가 하나도 없으면 형식 변경으로 본다.
+# 2026-12-02 라이브 표본을 뜨지 못해(키 미승인/쿼터 추정) 모두 미검증이다 — 경고만 낸다.
+_BRAND = ("POLL_DIV_CO", "POLL_DIV_CD")
+_AVG_PRICE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="avgAllPrice.do",
+    required={
+        "trade_date": ("TRADE_DT",),
+        "product_code": ("PRODCD",),
+        "product_name": ("PRODNM",),
+        "price": ("PRICE",),
+        "diff": ("DIFF",),
+    },
+)
+_LOW_TOP_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="lowTop10.do",
+    required={
+        "uni_id": ("UNI_ID",),
+        "name": ("OS_NM",),
+        "brand": _BRAND,
+        "price": ("PRICE",),
+        "address_jibun": ("VAN_ADR",),
+        "address_road": ("NEW_ADR",),
+        "katec_x": ("GIS_X_COOR",),
+        "katec_y": ("GIS_Y_COOR",),
+    },
+    # 거래 문맥 필드는 공식 명세에 없다. 오면 쓰고, 없으면 요청 제품코드로 채운다.
+    optional=("DISTANCE", "PRODCD", "PRODNM", "TRADE_DT", "TRADE_TM"),
+)
+_AROUND_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="aroundAll.do",
+    required={
+        "uni_id": ("UNI_ID",),
+        "name": ("OS_NM",),
+        "brand": _BRAND,
+        "price": ("PRICE",),
+        "distance_m": ("DISTANCE",),
+        "katec_x": ("GIS_X_COOR",),
+        "katec_y": ("GIS_Y_COOR",),
+    },
+    # aroundAll 공식 응답은 주소를 주지 않는다(명세 §3.3). 거래 문맥도 명세 밖이다.
+    optional=("VAN_ADR", "NEW_ADR", "PRODCD", "PRODNM", "TRADE_DT", "TRADE_TM"),
+)
+_STATION_LIST_SCHEMAS = {schema.endpoint: schema for schema in (_LOW_TOP_SCHEMA, _AROUND_SCHEMA)}
+_DETAIL_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="detailById.do",
+    required={
+        "uni_id": ("UNI_ID",),
+        "name": ("OS_NM",),
+        "brand": _BRAND,
+        "sub_brand": ("GPOLL_DIV_CO", "GPOLL_DIV_CD"),
+        "station_type": ("LPG_YN",),
+        "sigun_code": ("SIGUNCD",),
+        "address_jibun": ("VAN_ADR",),
+        "address_road": ("NEW_ADR",),
+        "tel": ("TEL",),
+        "katec_x": ("GIS_X_COOR",),
+        "katec_y": ("GIS_Y_COOR",),
+        "has_maintenance": ("MAINT_YN",),
+        "has_carwash": ("CAR_WASH_YN",),
+        "has_cvs": ("CVS_YN",),
+        "is_kpetro": ("KPETRO_YN",),
+        "prices": ("OIL_PRICE",),
+    },
+)
+_OIL_PRICE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="detailById.do OIL_PRICE",
+    required={
+        "product_code": ("PRODCD",),
+        "price": ("PRICE",),
+        "trade_date": ("TRADE_DT",),
+        "trade_time": ("TRADE_TM",),
+    },
+)
+_AREA_CODE_SCHEMA = ResponseSchema(
+    # 미검증: 실응답 표본 없음(명세·fixture 기준). 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    endpoint="areaCode.do",
+    required={"code": ("AREA_CD",), "name": ("AREA_NM",)},
+)
 
 
 def _normalize_oil(data: dict[str, Any], endpoint: str) -> list[dict[str, Any]]:
@@ -285,7 +377,11 @@ class OpinetClient:
         session: Any | None = None,
         max_rps: float = 5.0,
         rate_limiter: AsyncTokenBucket | None = None,
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
+        # 검증 필드가 사라지면 기본 OpinetSchemaDriftError, "warn"이면 경고만 낸다.
+        # 미검증 필드(지금은 모든 표)는 모드와 무관하게 경고만 낸다.
+        self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self.config = OpinetConfig.from_env(
             api_key=api_key,
             timeout=timeout,
@@ -359,6 +455,9 @@ class OpinetClient:
             exc.args = (_redact(str(exc), self.api_key),)
             raise exc from None
 
+    def _check_schema(self, schema: ResponseSchema, rows: list[dict[str, Any]]) -> None:
+        check_schema_drift(schema, rows, mode=getattr(self, "schema_drift", "raise"))
+
     def _handle_empty(self, rows: list[Any], endpoint: str, strict_empty: bool | None = None) -> None:
         if strict_empty is None:
             strict_empty = self.strict_empty
@@ -369,6 +468,7 @@ class OpinetClient:
         """``avgAllPrice.do`` 응답 body를 평균가 모델 리스트로 변환한다."""
         endpoint = "avgAllPrice.do"
         rows = _normalize_oil(data, endpoint)
+        self._check_schema(_AVG_PRICE_SCHEMA, rows)
         parsed: list[AvgPrice] = []
         for row in rows:
             try:
@@ -395,6 +495,9 @@ class OpinetClient:
     ) -> list[Station]:
         """``lowTop10.do``/``aroundAll.do`` 응답 body를 주유소 모델 리스트로 변환한다."""
         rows = _normalize_oil(data, endpoint)
+        schema = _STATION_LIST_SCHEMAS.get(endpoint)
+        if schema is not None:
+            self._check_schema(schema, rows)
         return [self._build_station(row, endpoint, request_product_code=request_product_code) for row in rows]
 
     def _parse_station_detail_response(self, data: dict[str, Any]) -> StationDetail:
@@ -403,12 +506,14 @@ class OpinetClient:
         rows = _normalize_oil(data, endpoint)
         if not rows:
             raise OpinetNoDataError(f"{endpoint}: RESULT.OIL is empty")
+        self._check_schema(_DETAIL_SCHEMA, rows)
         return self._build_station_detail(rows[0], endpoint)
 
     def _parse_area_codes_response(self, data: dict[str, Any]) -> list[AreaCode]:
         """``areaCode.do`` 응답 body를 지역 코드 모델 리스트로 변환한다."""
         endpoint = "areaCode.do"
         rows = _normalize_oil(data, endpoint)
+        self._check_schema(_AREA_CODE_SCHEMA, rows)
         parsed: list[AreaCode] = []
         for row in rows:
             code = strip_or_none(row.get("AREA_CD"))
@@ -658,10 +763,9 @@ class OpinetClient:
             katec_x = _require_float(row.get("GIS_X_COOR"), "GIS_X_COOR", endpoint)
             katec_y = _require_float(row.get("GIS_Y_COOR"), "GIS_Y_COOR", endpoint)
             lon, lat = katec_to_wgs84(katec_x, katec_y)
-            prices = tuple(
-                self._build_oil_price(item, endpoint)
-                for item in _normalize_items(row.get("OIL_PRICE"), "OIL_PRICE", endpoint)
-            )
+            price_rows = _normalize_items(row.get("OIL_PRICE"), "OIL_PRICE", endpoint)
+            self._check_schema(_OIL_PRICE_SCHEMA, price_rows)
+            prices = tuple(self._build_oil_price(item, endpoint) for item in price_rows)
             sigun_code = strip_or_none(row.get("SIGUNCD"))
             if sigun_code is None:
                 raise ValueError("SIGUNCD is required")

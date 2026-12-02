@@ -29,7 +29,19 @@ from zoneinfo import ZoneInfo
 from .._convert import strip_or_none, to_bool_yn, to_float_or_none
 from ..codes import ProductCode, StationType, is_alddle
 from ..coords import katec_to_wgs84
-from ..exceptions import OpinetAuthError, OpinetError, OpinetRateLimitError, OpinetServerError
+from .._schema import (
+    ResponseSchema,
+    SchemaDriftMode,
+    check_schema_drift,
+    report_schema_drift,
+    validate_schema_drift_mode,
+)
+from ..exceptions import (
+    OpinetAuthError,
+    OpinetError,
+    OpinetRateLimitError,
+    OpinetServerError,
+)
 from ._browser_checkpoint import BrowserCheckpoint
 
 BrowserStationKind: TypeAlias = Literal["station", "lpg"]
@@ -102,6 +114,27 @@ _PRODUCT_FIELDS: tuple[tuple[ProductCode, str, str], ...] = (
     (ProductCode.DIESEL, "D047_P", "D047_DT"),
     (ProductCode.KEROSENE, "C004_P", "C004_DT"),
     (ProductCode.LPG, "K015_P", "K015_DT"),
+)
+# ``searRgCircleAjax.do`` 행의 형식 표. 화면의 ``fn_osPop`` 인자 목록(_OS_POP_FIELDS)과 같은
+# 원천 VO를 쓰므로 파서가 읽는 그 필드들을 선언한다. 응답의 모든 행에서 키가 사라지면 형식 변경이다.
+_SEARCH_ROW_SCHEMA = ResponseSchema(
+    endpoint=_SEARCH_ENDPOINT,
+    # 미검증: JSON 응답 표본이 없어 fn_osPop 인자 목록으로 만든 표다. 유가 수집을 추측으로
+    # 멈추지 않도록 경고만 낸다. 승격 절차는 opinet/_schema.py 머리말.
+    verified=False,
+    # 지역마다 부르는 표라 표본을 남길 때까지 logger에는 INFO로만 남긴다(경고 홍수 방지).
+    unverified_log_level=logging.INFO,
+    required={
+        **{
+            name: (name,)
+            for name in _OS_POP_FIELDS
+            # MARKER_P는 지도 표식용으로 파서가 읽지 않는다. 브랜드는 아래 alias 묶음으로 본다.
+            if name not in {"MARKER_P", "POLL_DIV_CD", "LPG_YN"}
+        },
+        "POLL_DIV_CD": ("POLL_DIV_CD", "POLL_DIV_CO"),
+    },
+    # RGN_FRCS_YN은 원천이 주지 않을 수 있다(문서화된 None). LPG_YN은 selectVO로 대신 채운다.
+    optional=("MARKER_P", "RGN_FRCS_YN", "LPG_YN"),
 )
 _BRAND_NAME_TO_CODE = {
     "sk에너지": "SKE",
@@ -553,6 +586,20 @@ def _parse_js_string_call(href: str, function_name: str) -> tuple[str, ...]:
     return tuple(values)
 
 
+_JS_CALL_RE = re.compile(r"javascript:\s*([A-Za-z_$][\w$.]*)\s*\(")
+
+
+def _js_function_name(href: str) -> str | None:
+    """``javascript:name(...)`` 링크의 함수 이름만 돌려준다(인자 값은 담지 않는다).
+
+    ``javascript:void(0)``·``javascript:;``처럼 아무 동작도 없는 링크는 ``None``이다.
+    """
+    match = _JS_CALL_RE.match(href.strip())
+    if match is None or match.group(1) == "void":
+        return None
+    return match.group(1)[:64]
+
+
 def _row_from_os_pop_href(href: str) -> dict[str, Any]:
     values = _parse_js_string_call(href, "fn_osPop")
     if len(values) != len(_OS_POP_FIELDS):
@@ -943,6 +990,7 @@ def parse_browser_response(
     region: BrowserRegion,
     station_kind: BrowserStationKind,
     query_level: BrowserQueryLevel,
+    schema_drift: SchemaDriftMode = "raise",
 ) -> tuple[BrowserStation, ...]:
     """지역 검색 AJAX 응답을 유종별로 합쳐 주유소 모델로 변환한다.
 
@@ -950,6 +998,10 @@ def parse_browser_response(
     같은 주유소가 고급휘발유·휘발유·경유·실내등유 표에 반복되어도 한 건으로
     반환한다. 불법 행은 화면 링크가 상세 팝업이 아니더라도 JSON 원본에서
     플래그와 식별자를 보존한다.
+
+    파서가 읽는 필드의 키가 응답의 모든 행에서 사라지면 원천 형식 변경으로 보고
+    알린다. 이 표는 아직 미검증이라 ``OpinetSchemaDriftWarning`` 경고와 logger ``opinet``
+    기록만 하고 예외는 내지 않는다(검증 필드가 사라지면 ``OpinetSchemaDriftError``).
     """
     select_values = payload.get("selectVO")
     if not isinstance(select_values, Mapping):
@@ -959,9 +1011,15 @@ def parse_browser_response(
     if not list_fields:
         raise OpinetServerError(f"{_SEARCH_ENDPOINT}: response does not contain station lists")
 
+    rows_by_field = {field_name: _as_rows(payload.get(field_name), field_name) for field_name in list_fields}
+    check_schema_drift(
+        _SEARCH_ROW_SCHEMA,
+        (row for rows in rows_by_field.values() for row in rows),
+        mode=schema_drift,
+    )
     stations: dict[tuple[str, ...], BrowserStation] = {}
     for field_name in list_fields:
-        for row in _as_rows(payload.get(field_name), field_name):
+        for row in rows_by_field[field_name]:
             station = _station_from_row(
                 row,
                 region=region,
@@ -1014,6 +1072,7 @@ class OpinetBrowserCollector:
         rng: random.Random | None = None,
         checkpoint_path: str | Path | None = None,
         checkpoint_max_age: timedelta = timedelta(hours=12),
+        schema_drift: SchemaDriftMode = "raise",
     ) -> None:
         if not _is_allowed_opinet_url(url):
             raise ValueError("url must be an HTTPS Opinet URL")
@@ -1032,6 +1091,8 @@ class OpinetBrowserCollector:
         self.rng = rng or random.Random()
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path is not None else None
         self.checkpoint_max_age = checkpoint_max_age
+        # 원천 응답·화면 형식 변경: 검증 필드면 기본 OpinetSchemaDriftError, 미검증이면 경고만.
+        self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self._phase_seconds = {name: 0.0 for name in ("selection", "response", "results")}
 
     @contextmanager
@@ -1528,6 +1589,7 @@ class OpinetBrowserCollector:
         )
         stations: dict[tuple[str, ...], BrowserStation] = {}
         malformed_records = 0
+        unknown_link_functions: set[str] = set()
         for record in records:
             if not isinstance(record, Mapping):
                 malformed_records += 1
@@ -1539,6 +1601,9 @@ class OpinetBrowserCollector:
                 elif href.startswith("javascript:fnVolatInfowindow("):
                     row = _row_from_illegal_dom_record(record, station_kind=station_kind)
                 else:
+                    function_name = _js_function_name(href)
+                    if function_name is not None:
+                        unknown_link_functions.add(function_name)
                     continue
                 station = _station_from_row(
                     row,
@@ -1555,6 +1620,18 @@ class OpinetBrowserCollector:
             stations[key] = station if previous is None else _merge_station(previous, station)
         if records and not stations and malformed_records:
             raise OpinetServerError("Opinet browser returned only malformed station rows")
+        if records and not stations and unknown_link_functions:
+            # 결과 행은 있는데 아는 상세 링크 함수가 하나도 없다. 화면이 링크 함수 이름을 바꾸면
+            # 모든 행을 조용히 건너뛰어 "빈 지역"처럼 보이므로 형식 변경으로 다룬다.
+            # 미검증: 빈 결과 행의 화면 모양을 실측하지 못했다. 경고와 logger 기록만 한다.
+            report_schema_drift(
+                endpoint=f"{_PAGE_ENDPOINT} DOM",
+                missing={"station_link": ("fn_osPop", "fnVolatInfowindow")},
+                unknown=tuple(sorted(unknown_link_functions))[:10],
+                row_count=len(records),
+                unverified=("station_link",),
+                mode=getattr(self, "schema_drift", "raise"),
+            )
         return tuple(stations.values())
 
     async def _search_region_with_retry(
@@ -1669,6 +1746,7 @@ class OpinetBrowserCollector:
                 region=region,
                 station_kind=station_kind,
                 query_level=self.query_level,
+                schema_drift=getattr(self, "schema_drift", "raise"),
             )
         else:
             is_navigation = getattr(response.request, "is_navigation_request", None)

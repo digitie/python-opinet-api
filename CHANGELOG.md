@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-02 — 원천 형식 변경 감지
+
+- 공식 API 5종(`avgAllPrice`·`lowTop10`·`aroundAll`·`detailById`(+`OIL_PRICE`)·`areaCode`)과 브라우저
+  수집기 `searRgCircleAjax.do` 응답에 "모델 필드 → 원천 alias" 표를 두고, 응답의 모든 행에서 검증된
+  필드의 키가 사라지면 `OpinetSchemaDriftError`(`OpinetServerError` 하위)로 실패한다. 값이 빈 것·일부 행만
+  빠진 것·새 키 추가는 실패가 아니다. 오류에는 값 없이 필드·alias·처음 보는 키만 싣는다.
+- 브라우저 화면(DOM) 경로는 결과 행이 있는데 아는 상세 링크 함수가 하나도 없으면 알린다(미검증이라
+  경고). 예전에는 아무 기록 없이 모든 행을 건너뛰고 빈 지역으로 돌려줬다.
+- `OpinetClient`·`OpinetBrowserCollector`·`parse_browser_response`에 `schema_drift="raise"|"warn"`을
+  추가했다. 기본은 `"raise"`.
+- 검증/미검증 구분: 실응답 표본이 없는 표(2026-12-02 현재 전부)는 `verified=False`라 필드가 사라져도
+  `OpinetSchemaDriftWarning` 경고만 낸다(메시지 `[미검증]`, `unverified_fields`). transport 유가 수집이
+  추측으로 멈추지 않게 한다. 승격 절차는 `src/opinet/_schema.py` 머리말.
+- 모든 형식 변경을 logger `opinet`에 매번 남긴다(키 이름만, 기본 WARNING). 지역마다 부르는 브라우저
+  `searRgCircleAjax.do` 표는 실응답 표본을 남길 때까지 미검증 필드만 사라진 경우 INFO로 남긴다.
+- 한 지역(서울 종로구) 화면 조회 1회 실측: 시군구 조회는 `searRgSelect.do` HTML(DOM 경로)로만 응답했고
+  JSON은 오지 않았다. 응답 형식·DOM 행 키(값 없음)를 `tests/fixtures/schema-drift/`에 남겼다.
+- 미승인 키의 `RESULT.OIL: []`은 실제 0건과 구분할 수 없음을 문서화했다(`strict_empty` 기본값은 유지).
+
 
 ## 2026-11-23 — 문서 이동이 먼저 폐기한 시각 요청 차단은 실패로 세지 않는다
 

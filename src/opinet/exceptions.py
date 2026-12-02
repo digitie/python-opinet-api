@@ -1,5 +1,7 @@
 """오피넷 클라이언트 예외 계층."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 
 
@@ -36,6 +38,47 @@ class OpinetNoDataError(OpinetError):
 
 class OpinetServerError(OpinetError):
     """API 응답이 예기치 않거나 파싱에 실패했을 때의 오류."""
+
+
+class OpinetSchemaDriftError(OpinetServerError):
+    """원천 응답 형식이 바뀌어 선언한 필드의 키가 응답의 모든 행에서 사라졌을 때의 오류.
+
+    값은 담지 않는다. ``missing_fields``는 "모델 필드 → 찾았던 원천 alias 목록",
+    ``unknown_keys``는 응답에서 처음 보는 키(최대 몇 개)다. ``unverified_fields``는
+    ``missing_fields`` 중 실응답 표본으로 확인하지 못한 필드다(메시지에 ``[미검증]``).
+    미검증 필드만 사라졌으면 이 예외 대신 :class:`OpinetSchemaDriftWarning` 경고만 낸다.
+    같은 응답을 다시 받아도 같으므로 재시도 근거가 아니다(``retryable``은 늘 ``False``).
+    """
+
+    retryable = False
+
+    def __init__(
+        self,
+        *,
+        endpoint: str,
+        missing_fields: Mapping[str, tuple[str, ...]],
+        unknown_keys: tuple[str, ...] = (),
+        row_count: int = 0,
+        unverified_fields: tuple[str, ...] = (),
+    ) -> None:
+        missing_text = ", ".join(
+            f"{field}({'|'.join(aliases)})" + ("[미검증]" if field in unverified_fields else "")
+            for field, aliases in missing_fields.items()
+        )
+        unknown_text = ", ".join(unknown_keys) if unknown_keys else "없음"
+        super().__init__(
+            f"{endpoint}: 원천 응답 형식 변경 감지 — {row_count}개 행 모두에 없는 필드: "
+            f"{missing_text}; 처음 보는 키: {unknown_text}"
+        )
+        self.endpoint = endpoint
+        self.missing_fields = dict(missing_fields)
+        self.unknown_keys = tuple(unknown_keys)
+        self.row_count = row_count
+        self.unverified_fields = tuple(unverified_fields)
+
+
+class OpinetSchemaDriftWarning(UserWarning):
+    """형식 변경을 예외 대신 알릴 때의 경고(``schema_drift="warn"`` 또는 미검증 필드만 사라짐)."""
 
 
 class OpinetCheckpointBusyError(OpinetServerError):

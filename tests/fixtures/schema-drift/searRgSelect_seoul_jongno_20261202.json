@@ -1,0 +1,57 @@
+{
+ "_note": "2026-12-02 오피넷 지역 화면 한 지역(서울 종로구, 주유소 탭) 조회 1회 실측. 값은 저장하지 않았다. 시군구 조회는 searRgSelect.do HTML(화면 DOM 경로)로만 응답했고 searRgCircleAjax.do JSON은 오지 않았다 — 그래서 _SEARCH_ROW_SCHEMA(JSON 표)는 여전히 미검증이다. DOM 경로는 fn_osPop 링크로 주유소를 읽었다.",
+ "region": "서울 종로구",
+ "stations": 7,
+ "responses": [
+  {
+   "url_path": "searRgSelect.do",
+   "status": 200,
+   "content_type": "text/html; charset=UTF-8"
+  },
+  {
+   "url_path": "searRgSelect.do",
+   "status": 200,
+   "content_type": "text/html; charset=UTF-8"
+  }
+ ],
+ "dom_station_raw_keys": [
+  "B027_DT",
+  "B027_P",
+  "B034_DT",
+  "B034_P",
+  "BIZ_NO",
+  "C004_DT",
+  "C004_P",
+  "CB_CD",
+  "CS_YN",
+  "CVS_YN",
+  "CWSH_YN",
+  "D047_DT",
+  "D047_P",
+  "DISC_IF_CONTS",
+  "ETC_BIZ_CONTS",
+  "GIS_X_COOR",
+  "GIS_Y_COOR",
+  "GOOD_OS_YN",
+  "GOOD_OS_YN5",
+  "K015_DT",
+  "K015_P",
+  "KPETRO_DP_YN",
+  "KPETRO_YN",
+  "LPG_YN",
+  "MAINT_YN",
+  "MARKER_P",
+  "ON_EVENT_CONTS",
+  "OS_NM",
+  "PHN_NO",
+  "POLL_DIV_CD",
+  "POLL_DIV_NM",
+  "RD_ADDR",
+  "REP_EVENT_CONTS",
+  "SAVE_EVENT_CONTS",
+  "SEL24_YN",
+  "SELF_DIV_CD",
+  "UNI_ID",
+  "VLT_YN"
+ ]
+}
