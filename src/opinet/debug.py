@@ -14,15 +14,23 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel
 
 from ._http import AsyncHttpxTransport, _redact
 from .catalog import ApiCatalogItem, ApiParameter, get_api_catalog_item
-from .client import OpinetClient, _coerce_product_code, _coerce_sort_order, _coordinate_query_params, _validate_area_param
+from .client import (
+    OpinetClient,
+    _coerce_product_code,
+    _coerce_sort_order,
+    _coordinate_query_params,
+    _validate_area_param,
+    _validate_int_range,
+    _validate_uni_id,
+)
 from .codes import ProductCode, SortOrder
 from .exceptions import OpinetError, OpinetInvalidParameterError
+from .models import _coerce_tz
 
 SENSITIVE_KEYS = frozenset(
     {
@@ -177,7 +185,7 @@ def build_fixture(
         "processed": redact_sensitive(jsonable(processed_result)),
         "assertion": assertion or DEFAULT_ASSERTION.copy(),
         "meta": {
-            "created_at": datetime.now(ZoneInfo("Asia/Seoul")).isoformat(),
+            "created_at": datetime.now(_coerce_tz("Asia/Seoul")).isoformat(),
             "library_version": library_version if library_version is not None else _installed_version(),
             "source": "debug_ui",
         },
@@ -488,8 +496,7 @@ class OpinetDebugClient:
         """최저가 Top 20 API를 실행하고 디버그 결과를 반환한다."""
         input_data = {"prodcd": jsonable(prodcd), "cnt": cnt, "area": area}
         try:
-            if not 1 <= cnt <= 20:
-                raise OpinetInvalidParameterError("cnt must be between 1 and 20")
+            _validate_int_range(cnt, "cnt", 1, 20)
             if area is not None:
                 _validate_area_param(area)
             product_code = _coerce_product_code(prodcd)
@@ -528,8 +535,7 @@ class OpinetDebugClient:
             "sort": jsonable(sort),
         }
         try:
-            if not 1 <= radius_m <= 5000:
-                raise OpinetInvalidParameterError("radius_m must be between 1 and 5000")
+            _validate_int_range(radius_m, "radius_m", 1, 5000)
             x, y = _coordinate_query_params(lon=lon, lat=lat, katec_x=katec_x, katec_y=katec_y)
             product_code = _coerce_product_code(prodcd)
             sort_order = _coerce_sort_order(sort)
@@ -551,18 +557,14 @@ class OpinetDebugClient:
     async def get_station_detail(self, uni_id: str, *, raise_errors: bool = False) -> DebugRun:
         """주유소 상세 API를 실행하고 디버그 결과를 반환한다."""
         input_data = {"uni_id": uni_id}
-        if not uni_id:
-            return self._error_run(
-                "get_station_detail",
-                input_data,
-                None,
-                OpinetInvalidParameterError("uni_id must not be empty"),
-                raise_errors,
-            )
+        try:
+            normalized_id = _validate_uni_id(uni_id)
+        except Exception as exc:
+            return self._error_run("get_station_detail", input_data, None, exc, raise_errors)
         return (await self._run(
             function_name="get_station_detail",
             input_data=input_data,
-            params={"id": uni_id},
+            params={"id": normalized_id},
             raise_errors=raise_errors,
         ))
 
@@ -570,7 +572,7 @@ class OpinetDebugClient:
         """지역 코드 API를 실행하고 디버그 결과를 반환한다."""
         input_data = {"sido": sido}
         try:
-            if sido is not None and (len(sido) != 2 or not sido.isdigit()):
+            if sido is not None and (not isinstance(sido, str) or len(sido) != 2 or not (sido.isascii() and sido.isdigit())):
                 raise OpinetInvalidParameterError("sido must be a 2-digit code")
             if sido is not None:
                 _validate_area_param(sido)

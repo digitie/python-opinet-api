@@ -18,13 +18,13 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
 from typing import Iterator
 from urllib.parse import parse_qs, urlsplit
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .._convert import strip_or_none, to_bool_yn, to_float_or_none
 from ..codes import ProductCode, StationType, is_alddle
@@ -47,7 +47,10 @@ from ._browser_checkpoint import BrowserCheckpoint
 BrowserStationKind: TypeAlias = Literal["station", "lpg"]
 BrowserQueryLevel: TypeAlias = Literal["sigungu", "dong"]
 
-_SEOUL = ZoneInfo("Asia/Seoul")
+try:
+    _SEOUL: ZoneInfo | timezone = ZoneInfo("Asia/Seoul")
+except ZoneInfoNotFoundError:
+    _SEOUL = timezone(timedelta(hours=9), "Asia/Seoul")
 _SEARCH_ENDPOINT = "searRgCircleAjax.do"
 _PAGE_ENDPOINT = "searRgSelect.do"
 _RESOURCE_CLEANUP_TIMEOUT_SECONDS = 5.0
@@ -1481,7 +1484,11 @@ class OpinetBrowserCollector:
             await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms)
             await asyncio.wait_for(response.body(), timeout=self.timeout_ms / 1000)
             if response_endpoint == "sigunguGisSelect.do":
-                expected = _sigungu_options(await response.json())
+                try:
+                    sigungu_payload = await response.json()
+                except Exception:
+                    raise OpinetServerError(f"{response_endpoint}: invalid JSON response") from None
+                expected = _sigungu_options(sigungu_payload)
             is_navigation = getattr(response.request, "is_navigation_request", None)
             navigation = callable(is_navigation) and is_navigation()
         await self._pause(page)
@@ -1738,7 +1745,10 @@ class OpinetBrowserCollector:
         await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms)
         content_type = (await response.header_value("content-type") or "").lower()
         if response_endpoint == _SEARCH_ENDPOINT or "json" in content_type:
-            payload = await response.json()
+            try:
+                payload = await response.json()
+            except Exception:
+                raise OpinetServerError(f"{response_endpoint}: invalid JSON response") from None
             if not isinstance(payload, Mapping):
                 raise OpinetServerError(f"{_SEARCH_ENDPOINT}: response must be a JSON object")
             found = parse_browser_response(

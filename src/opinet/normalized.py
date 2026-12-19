@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping as MappingABC
-from datetime import date, datetime, time, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from enum import Enum
 from typing import Any, Literal, TypeAlias, TYPE_CHECKING
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict
 
@@ -21,9 +21,17 @@ PROVIDER: Literal["opinet"] = "opinet"
 DEFAULT_TIMEZONE = "Asia/Seoul"
 
 
+_SEOUL_FALLBACK_TZ = timezone(timedelta(hours=9), "Asia/Seoul")
+
+
 def _coerce_tz(tz: str | tzinfo = DEFAULT_TIMEZONE) -> tzinfo:
     if isinstance(tz, str):
-        return ZoneInfo(tz)
+        try:
+            return ZoneInfo(tz)
+        except ZoneInfoNotFoundError:
+            if tz == DEFAULT_TIMEZONE:
+                return _SEOUL_FALLBACK_TZ
+            raise
     return tz
 
 

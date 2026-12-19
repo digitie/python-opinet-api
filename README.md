@@ -583,10 +583,8 @@ detail.is_kpetro          # KPETRO_YN을 매핑한 별도 boolean (품질인증 
 # 공식 5종 (안정)
 from opinet import OpinetClient
 
-# PDF 추가 17종 (실험적)
+# PDF 추가 17종 (실험적 자리표시자 — 검증 전 호출 시 NotImplementedError)
 from opinet.experimental import OpinetExperimentalClient
-exp = OpinetExperimentalClient()
-weekly = exp.get_weekly_average_price(ProductCode.GASOLINE)  # avgWeekPrice.do
 ```
 
 실험 모듈의 메서드는 실제 호출이 동작하는지 보장하지 않습니다. PR을 통한 검증 보고를 환영합니다.
@@ -737,7 +735,7 @@ PR과 이슈를 환영합니다. 특히:
 
 ```bash
 pytest                              # 단위 + 통합
-pytest -m live                      # 실제 API 호출 (OPINET_API_KEY 필요)
+pytest -m live --run-live           # 실제 API 호출 (OPINET_API_KEY 필요)
 pytest --cov=opinet --cov-fail-under=90
 ```
 
