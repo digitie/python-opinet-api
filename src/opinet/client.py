@@ -15,7 +15,7 @@ from ._ratelimit import AsyncTokenBucket
 from ._schema import ResponseSchema, SchemaDriftMode, check_schema_drift, validate_schema_drift_mode
 from .config import OpinetConfig
 from .codes import BrandCode, ProductCode, SortOrder, StationType, opinet_sido_to_bjd
-from .coords import katec_to_wgs84, validate_katec_xy, wgs84_to_katec
+from .coords import katec_to_wgs84, validate_katec_xy, validate_lon_lat, wgs84_to_katec
 from .exceptions import OpinetError, OpinetAuthError, OpinetInvalidParameterError, OpinetNoDataError, OpinetServerError
 from .models import AreaCode, AvgPrice, OilPrice, Station, StationDetail
 
@@ -175,7 +175,7 @@ def _read_env_value(env_path: Path, key: str) -> str | None:
         return None
     try:
         lines = env_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
     for raw_line in lines:
@@ -260,9 +260,21 @@ def _coerce_sort_order(value: SortOrder | str) -> SortOrder:
 
 
 def _validate_area_param(area: str) -> None:
-    if len(area) not in (2, 4) or not area.isdigit():
+    if not isinstance(area, str) or len(area) not in (2, 4) or not (area.isascii() and area.isdigit()):
         raise OpinetInvalidParameterError("area must be a 2-digit sido or 4-digit sigungu code")
     opinet_sido_to_bjd(area if len(area) == 2 else area[:2])
+
+
+def _validate_int_range(value: Any, name: str, minimum: int, maximum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise OpinetInvalidParameterError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _validate_uni_id(uni_id: str) -> str:
+    if not isinstance(uni_id, str) or not uni_id.strip():
+        raise OpinetInvalidParameterError("uni_id must not be empty")
+    return uni_id.strip()
 
 
 def _station_type(value: Any) -> StationType:
@@ -334,10 +346,14 @@ def _bbox_grid_centers(
     부근 누락을 막는다(좌표는 (lon, lat) 순서). 예상 셀 수가 ``_MAX_BBOX_GRID_CELLS``를
     넘으면 ``OpinetInvalidParameterError``를 발생시킨다.
     """
+    try:
+        min_lon, min_lat = validate_lon_lat(min_lon, min_lat)
+        max_lon, max_lat = validate_lon_lat(max_lon, max_lat)
+    except (TypeError, ValueError) as exc:
+        raise OpinetInvalidParameterError(str(exc)) from exc
     if min_lon > max_lon or min_lat > max_lat:
         raise OpinetInvalidParameterError("bbox min 좌표는 max 좌표 이하이어야 한다")
-    if not 1 <= radius_m <= 5000:
-        raise OpinetInvalidParameterError("radius_m must be between 1 and 5000")
+    _validate_int_range(radius_m, "radius_m", 1, 5000)
 
     spacing_m = radius_m * math.sqrt(2.0)
     lat_step = spacing_m / _METERS_PER_DEGREE_LAT
@@ -356,11 +372,11 @@ def _bbox_grid_centers(
         )
 
     for i in range(lat_count + 1):
-        lat = min_lat + i * lat_step
+        lat = min(min_lat + i * lat_step, 90.0)
         lon_step = _lon_step_for_lat(lat, spacing_m, fallback=(max_lon - min_lon) or lat_step)
         lon_count = max(1, math.ceil((max_lon - min_lon) / lon_step))
         for j in range(lon_count + 1):
-            yield (min_lon + j * lon_step, lat)
+            yield (min(min_lon + j * lon_step, 180.0), lat)
 
 
 class OpinetClient:
@@ -551,8 +567,7 @@ class OpinetClient:
         ``lowTop10.do``(apiId=2)를 호출하며 ``cnt``는 1~20만 허용한다.
         """
         try:
-            if not 1 <= cnt <= 20:
-                raise OpinetInvalidParameterError("cnt must be between 1 and 20")
+            _validate_int_range(cnt, "cnt", 1, 20)
             if area is not None:
                 _validate_area_param(area)
             endpoint = "lowTop10.do"
@@ -588,8 +603,7 @@ class OpinetClient:
         또는 오피넷 KATEC ``katec_x``/``katec_y`` 쌍 중 하나만 받는다.
         """
         try:
-            if not 1 <= radius_m <= 5000:
-                raise OpinetInvalidParameterError("radius_m must be between 1 and 5000")
+            _validate_int_range(radius_m, "radius_m", 1, 5000)
             x, y = _coordinate_query_params(lon=lon, lat=lat, katec_x=katec_x, katec_y=katec_y)
 
             product_code = _coerce_product_code(prodcd)
@@ -622,10 +636,9 @@ class OpinetClient:
         ``station_type``으로, ``KPETRO_YN``은 ``is_kpetro``로 매핑한다.
         """
         try:
-            if not uni_id:
-                raise OpinetInvalidParameterError("uni_id must not be empty")
+            normalized_id = _validate_uni_id(uni_id)
             endpoint = "detailById.do"
-            return self._parse_station_detail_response((await self._require_http().get(endpoint, params={"id": uni_id})))
+            return self._parse_station_detail_response((await self._require_http().get(endpoint, params={"id": normalized_id})))
         except OpinetError as exc:
             exc.args = (_redact(str(exc), self.api_key),)
             raise exc from None
@@ -637,7 +650,7 @@ class OpinetClient:
         ``str``로 반환한다.
         """
         try:
-            if sido is not None and (len(sido) != 2 or not sido.isdigit()):
+            if sido is not None and (not isinstance(sido, str) or len(sido) != 2 or not (sido.isascii() and sido.isdigit())):
                 raise OpinetInvalidParameterError("sido must be a 2-digit code")
             if sido is not None:
                 opinet_sido_to_bjd(sido)
@@ -737,10 +750,13 @@ class OpinetClient:
             katec_y = _require_float(row.get("GIS_Y_COOR"), "GIS_Y_COOR", endpoint)
             lon, lat = katec_to_wgs84(katec_x, katec_y)
             product_code = _optional_product_code(row.get("PRODCD")) or request_product_code
+            uni_id = strip_or_none(row.get("UNI_ID"))
+            if uni_id is None:
+                raise ValueError("UNI_ID is required")
             return Station(
-                uni_id=str(row["UNI_ID"]),
+                uni_id=uni_id,
                 name=str(strip_or_none(row.get("OS_NM")) or ""),
-                brand=_brand_or_none(row.get("POLL_DIV_CO") or row.get("POLL_DIV_CD")),
+                brand=_brand_or_none(strip_or_none(row.get("POLL_DIV_CO")) or row.get("POLL_DIV_CD")),
                 price=to_float_or_none(row.get("PRICE")),
                 address_jibun=strip_or_none(row.get("VAN_ADR")),
                 address_road=strip_or_none(row.get("NEW_ADR")),
@@ -769,11 +785,14 @@ class OpinetClient:
             sigun_code = strip_or_none(row.get("SIGUNCD"))
             if sigun_code is None:
                 raise ValueError("SIGUNCD is required")
+            uni_id = strip_or_none(row.get("UNI_ID"))
+            if uni_id is None:
+                raise ValueError("UNI_ID is required")
             return StationDetail(
-                uni_id=str(row["UNI_ID"]),
+                uni_id=uni_id,
                 name=str(strip_or_none(row.get("OS_NM")) or ""),
-                brand=_brand_or_none(row.get("POLL_DIV_CO") or row.get("POLL_DIV_CD")),
-                sub_brand=_brand_or_none(row.get("GPOLL_DIV_CO") or row.get("GPOLL_DIV_CD")),
+                brand=_brand_or_none(strip_or_none(row.get("POLL_DIV_CO")) or row.get("POLL_DIV_CD")),
+                sub_brand=_brand_or_none(strip_or_none(row.get("GPOLL_DIV_CO")) or row.get("GPOLL_DIV_CD")),
                 station_type=_station_type(row.get("LPG_YN")),
                 sigun_code=sigun_code,
                 address_jibun=strip_or_none(row.get("VAN_ADR")),

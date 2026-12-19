@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass, field
 import asyncio
-from weakref import WeakValueDictionary
+from weakref import WeakKeyDictionary, WeakValueDictionary
 from types import MappingProxyType
 from typing import Any, Protocol
 
@@ -82,7 +82,7 @@ class OpinetSigunguBjdMapping:
 
 
 def _validate_sigungu_code(sigungu_code: str) -> str:
-    if len(sigungu_code) != 4 or not sigungu_code.isdigit():
+    if not isinstance(sigungu_code, str) or len(sigungu_code) != 4 or not (sigungu_code.isascii() and sigungu_code.isdigit()):
         raise OpinetInvalidParameterError("sigungu_code must be a 4-digit Opinet sigungu code")
     opinet_sido_to_bjd(sigungu_code[:2])
     return sigungu_code
@@ -95,20 +95,30 @@ def _find_area(areas: Sequence[AreaCode], code: str) -> AreaCode | None:
     return None
 
 
-_area_cache: dict[tuple[_OpinetAreaClient, str | None], tuple[AreaCode, ...]] = {}
-_area_locks: WeakValueDictionary[tuple[_OpinetAreaClient, str | None], asyncio.Lock] = WeakValueDictionary()
+_area_cache: WeakKeyDictionary[_OpinetAreaClient, dict[str | None, tuple[AreaCode, ...]]] = WeakKeyDictionary()
+_area_locks: WeakValueDictionary[tuple[int, str | None], asyncio.Lock] = WeakValueDictionary()
 
 
 async def _cached_area_codes(opinet_client: _OpinetAreaClient, sido: str | None = None) -> tuple[AreaCode, ...]:
     """완료된 값만 저장하고 동시 요청은 같은 조회 결과를 공유한다."""
-    key = (opinet_client, sido)
-    if key in _area_cache:
-        return _area_cache[key]
-    lock = _area_locks.setdefault(key, asyncio.Lock())
+    try:
+        client_cache = _area_cache.get(opinet_client)
+    except TypeError:
+        return tuple(await opinet_client.get_area_codes(sido))
+    if client_cache is not None and sido in client_cache:
+        return client_cache[sido]
+    lock = _area_locks.setdefault((id(opinet_client), sido), asyncio.Lock())
     async with lock:
-        if key not in _area_cache:
-            _area_cache[key] = tuple(await opinet_client.get_area_codes(sido))
-        return _area_cache[key]
+        client_cache = _area_cache.get(opinet_client)
+        if client_cache is not None and sido in client_cache:
+            return client_cache[sido]
+        result = tuple(await opinet_client.get_area_codes(sido))
+        try:
+            client_cache = _area_cache.setdefault(opinet_client, {})
+            client_cache[sido] = result
+        except TypeError:
+            pass
+        return result
 
 
 def _vworld_queries(sido_code: str, opinet_sido_name: str, sigungu_name: str) -> list[str]:

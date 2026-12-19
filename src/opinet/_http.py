@@ -33,13 +33,15 @@ def _redact(text: str, api_key: str | None = None) -> str:
 class _CertkeyLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        if "certkey=" in message:
+        if _CERTKEY_RE.search(message):
             record.msg = _redact(message)
             record.args = ()
         return True
 
 
-logging.getLogger("httpx").addFilter(_CertkeyLogFilter())
+_certkey_log_filter = _CertkeyLogFilter()
+logging.getLogger("httpx").addFilter(_certkey_log_filter)
+logging.getLogger("httpcore").addFilter(_certkey_log_filter)
 
 
 def _load_httpx() -> Any:
@@ -71,6 +73,12 @@ def _raise_for_response(response: Any) -> dict[str, Any]:
     if response.status_code == 429:
         raise OpinetRateLimitError(
             _redact(response.text)[:200],
+            status_code=response.status_code,
+            headers=response.headers,
+        )
+    if 400 <= response.status_code < 500:
+        raise OpinetServerError(
+            f"HTTP {response.status_code}: {_redact(response.text)[:200]}",
             status_code=response.status_code,
             headers=response.headers,
         )

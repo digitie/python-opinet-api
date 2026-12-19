@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping as MappingABC
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Mapping
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .codes import BrandCode, FuelType, ProductCode, StationType, opinet_sido_to_bjd, product_code_to_fuel_type
 from .exceptions import OpinetInvalidParameterError
@@ -24,9 +24,17 @@ _EMPTY_RAW: Mapping[str, Any] = MappingProxyType({})
 _SENSITIVE_RAW_KEYS = frozenset({"certkey", "api_key", "apikey", "authorization", "x-api-key"})
 
 
+_SEOUL_FALLBACK_TZ = timezone(timedelta(hours=9), "Asia/Seoul")
+
+
 def _coerce_tz(tz: str | tzinfo) -> tzinfo:
     if isinstance(tz, str):
-        return ZoneInfo(tz)
+        try:
+            return ZoneInfo(tz)
+        except ZoneInfoNotFoundError:
+            if tz == "Asia/Seoul":
+                return _SEOUL_FALLBACK_TZ
+            raise
     return tz
 
 

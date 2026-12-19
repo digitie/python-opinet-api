@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DEFAULT_BASE_URL = "https://www.opinet.co.kr/api/"
 
@@ -12,7 +12,7 @@ DEFAULT_BASE_URL = "https://www.opinet.co.kr/api/"
 class OpinetConfig:
     """Configuration loaded from explicit arguments, environment variables, and local .env files."""
 
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     timeout: float = 10.0
     strict_empty: bool = False
     max_retries: int = 2

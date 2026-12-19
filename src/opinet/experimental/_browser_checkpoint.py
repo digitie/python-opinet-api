@@ -94,14 +94,18 @@ class BrowserCheckpoint:
                     self._save_meta()
                 self.usable = True
         except BaseException:
-            if hasattr(self, "db"):
-                self.db.close()
-            self.lock.close()
+            try:
+                if hasattr(self, "db"):
+                    self.db.close()
+            finally:
+                self.lock.close()
             raise
 
     def close(self) -> None:
-        self.db.close()
-        self.lock.close()
+        try:
+            self.db.close()
+        finally:
+            self.lock.close()
 
     def _save_meta(self) -> None:
         payload = json.dumps(self.meta, sort_keys=True, allow_nan=False)
