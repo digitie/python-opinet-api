@@ -7,9 +7,9 @@ import pytest
 
 from opinet.experimental import browser as module
 from opinet.experimental._browser_checkpoint import BrowserCheckpoint
-from opinet import OpinetCheckpointBusyError
+from opinet import OpinetCheckpointBusyError, OpinetIncompleteRegionsError
 from opinet.exceptions import OpinetServerError
-from test_experimental_browser import _FakeTabPage, _row, _scripted_search_collector, _wrapped_timeout, region
+from test_experimental_browser import _FakeRegionPage, _FakeTabPage, _row, _scripted_search_collector, _wrapped_timeout, region
 
 
 @pytest.mark.asyncio
@@ -36,7 +36,7 @@ async def test_resume_skips_completed_regions_and_replays_complete_without_brows
     discovery.assert_not_called()
 
     monkeypatch.setattr(module, "_load_playwright", lambda: pytest.fail("must not launch browser"))
-    replay = await module.OpinetBrowserCollector(checkpoint_path=path).collect_once()
+    replay = await module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1).collect_once()
     assert replay.collected_at == snapshot.collected_at
     assert replay.stations == snapshot.stations
     assert await resumed.pending_snapshot() == replay
@@ -65,7 +65,7 @@ def test_checkpoint_single_writer_and_request_budget_survive_reopen(tmp_path):
 @pytest.mark.asyncio
 async def test_pending_snapshot_reports_real_writer_contention_with_typed_error(tmp_path):
     path = tmp_path / "progress.sqlite3"
-    collector = module.OpinetBrowserCollector(checkpoint_path=path)
+    collector = module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1)
     owner = BrowserCheckpoint(path, url=collector.url, query_level=collector.query_level,
                               max_age=collector.checkpoint_max_age)
     try:
@@ -141,7 +141,7 @@ async def test_replay_preserves_retries_ignores_new_request_limit_and_read_does_
     monkeypatch.setattr(collector, "_discover_regions", AsyncMock(return_value=[region]))
     snapshot = await collector.collect_page(_FakeTabPage())
     assert snapshot.region_retry_count == 1
-    limited = module.OpinetBrowserCollector(checkpoint_path=path,
+    limited = module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1,
         throttle=module.OpinetBrowserThrottle(max_search_requests=1))
     assert await limited.pending_snapshot() == snapshot
     limited.acknowledge_snapshot(snapshot)
@@ -180,3 +180,44 @@ def test_metadata_corruption_does_not_reset_budget_or_delete_results(tmp_path):
         BrowserCheckpoint(path, **kwargs)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM results").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_with_partial_sidos_is_neither_resumed_nor_replayed(tmp_path, monkeypatch, region):
+    """예전 버전이 일부 시도만 저장한 진행분·완료분은 버리고 지역 목록부터 다시 읽는다."""
+    path = tmp_path / "progress.sqlite3"
+    old, _, _ = _scripted_search_collector(monkeypatch, [(), ()])
+    old.checkpoint_path = path
+    monkeypatch.setattr(old, "_discover_regions", AsyncMock(return_value=[region]))
+    await old.collect_page(_FakeTabPage())
+    assert await old.pending_snapshot() is not None
+
+    other = replace(region, sido_value="26", sido_name="부산")
+    collector, calls, _ = _scripted_search_collector(monkeypatch, [(), (), (), ()])
+    collector.checkpoint_path, collector.min_sido_count = path, 2
+    assert await collector.pending_snapshot() is None
+    discovery = AsyncMock(return_value=[region, other])
+    monkeypatch.setattr(collector, "_discover_regions", discovery)
+    snapshot = await collector.collect_page(_FakeTabPage())
+    discovery.assert_awaited_once()
+    assert snapshot.regions == (region, other) and len(calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level,expected", [("sido", 16), ("sigungu", 2)])
+async def test_incomplete_regions_stop_before_requests_and_checkpoint(tmp_path, monkeypatch, level, expected):
+    path = tmp_path / "progress.sqlite3"
+    collector, calls, _ = _scripted_search_collector(monkeypatch, [])
+    collector.checkpoint_path = path
+    setattr(collector, f"min_{level}_count", expected)
+    page = _FakeRegionPage()
+    with pytest.raises(OpinetIncompleteRegionsError) as raised:
+        await collector.collect_page(page)
+    assert (raised.value.level, raised.value.found, raised.value.expected) == (level, 1, expected)
+    assert calls == []
+    checkpoint = BrowserCheckpoint(path, url=collector.url, query_level=collector.query_level,
+                                   max_age=collector.checkpoint_max_age)
+    try:
+        assert checkpoint.regions() is None and checkpoint.meta["requests"] == 0
+    finally:
+        checkpoint.close()

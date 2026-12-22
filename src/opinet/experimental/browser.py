@@ -39,6 +39,7 @@ from .._schema import (
 from ..exceptions import (
     OpinetAuthError,
     OpinetError,
+    OpinetIncompleteRegionsError,
     OpinetRateLimitError,
     OpinetServerError,
 )
@@ -51,6 +52,8 @@ try:
     _SEOUL: ZoneInfo | timezone = ZoneInfo("Asia/Seoul")
 except ZoneInfoNotFoundError:
     _SEOUL = timezone(timedelta(hours=9), "Asia/Seoul")
+#: 검색 화면의 시도 수(2026-12 실측, 전남광주통합특별시 포함). 시도가 합쳐져 줄면 ``min_sido_count``로 낮춘다.
+SIDO_COUNT = 16
 _SEARCH_ENDPOINT = "searRgCircleAjax.do"
 _PAGE_ENDPOINT = "searRgSelect.do"
 _RESOURCE_CLEANUP_TIMEOUT_SECONDS = 5.0
@@ -1076,7 +1079,11 @@ class OpinetBrowserCollector:
         checkpoint_path: str | Path | None = None,
         checkpoint_max_age: timedelta = timedelta(hours=12),
         schema_drift: SchemaDriftMode = "raise",
+        min_sido_count: int = SIDO_COUNT,
+        min_sigungu_count: int = 1,
     ) -> None:
+        if min_sido_count < 1 or min_sigungu_count < 1:
+            raise ValueError("min_sido_count and min_sigungu_count must be positive")
         if not _is_allowed_opinet_url(url):
             raise ValueError("url must be an HTTPS Opinet URL")
         if timeout_ms <= 0:
@@ -1094,6 +1101,8 @@ class OpinetBrowserCollector:
         self.rng = rng or random.Random()
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path is not None else None
         self.checkpoint_max_age = checkpoint_max_age
+        self.min_sido_count = min_sido_count
+        self.min_sigungu_count = min_sigungu_count
         # 원천 응답·화면 형식 변경: 검증 필드면 기본 OpinetSchemaDriftError, 미검증이면 경고만.
         self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self._phase_seconds = {name: 0.0 for name in ("selection", "response", "results")}
@@ -1104,7 +1113,8 @@ class OpinetBrowserCollector:
             yield None
             return
         checkpoint = BrowserCheckpoint(self.checkpoint_path, url=self.url, query_level=self.query_level,
-                                       max_age=self.checkpoint_max_age, reset=not read_only)
+                                       max_age=self.checkpoint_max_age, reset=not read_only,
+                                       min_sidos=self.min_sido_count)
         try:
             yield checkpoint
         finally:
@@ -1224,6 +1234,10 @@ class OpinetBrowserCollector:
         regions = checkpoint.regions() if checkpoint is not None else None
         if regions is None:
             regions = await self._discover_regions(page)
+            # 가격 요청과 체크포인트 저장보다 먼저 거절해야 일부 목록을 이어받지 않는다.
+            sigungus = len({region.sigungu_key for region in regions})
+            if sigungus < self.min_sigungu_count:
+                raise OpinetIncompleteRegionsError(level="sigungu", found=sigungus, expected=self.min_sigungu_count)
             if checkpoint is not None:
                 checkpoint.save_regions(regions)
         query_regions = self._query_regions(regions)
@@ -1508,13 +1522,27 @@ class OpinetBrowserCollector:
             )
         return response
 
+    async def _read_sidos(self, page: Any) -> tuple[tuple[str, str], ...]:
+        """시도 목록이 다 올 때까지 기다려 읽는다. 끝내 모자라면 일부만으로 진행하지 않는다."""
+        try:
+            await page.wait_for_function(
+                "([selector, count]) => document.readyState === 'complete' && Array.from("
+                "document.querySelector(selector)?.options ?? []).filter(o => o.value.trim() !== '').length >= count",
+                arg=["#SIDO_NM0", self.min_sido_count],
+                timeout=self.timeout_ms,
+            )
+        except Exception as exc:
+            if not _is_timeout(exc):
+                raise
+        sidos = await self._read_options(page, "#SIDO_NM0")
+        if len(sidos) < self.min_sido_count:
+            raise OpinetIncompleteRegionsError(level="sido", found=len(sidos), expected=self.min_sido_count)
+        return sidos
+
     async def _discover_regions(self, page: Any) -> list[BrowserRegion]:
         regions: list[BrowserRegion] = []
         started = time.monotonic()
-        await self._wait_for_options(page, "#SIDO_NM0")
-        sidos = await self._read_options(page, "#SIDO_NM0")
-        if not sidos:
-            raise OpinetServerError("Opinet browser returned no sido options")
+        sidos = await self._read_sidos(page)
         for sido_index, (sido_value, sido_name) in enumerate(sidos, start=1):
             await self._select_value(page, "#SIDO_NM0", sido_value)
             sigungus = await self._read_options(page, "#SIGUNGU_NM0")

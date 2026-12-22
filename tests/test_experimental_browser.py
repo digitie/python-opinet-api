@@ -775,7 +775,7 @@ class _FakeRegionPage(_FakeEvents):
 async def test_browser_region_discovery_and_selection_helpers():
     throttle = OpinetBrowserThrottle(action_min_seconds=0.0, action_max_seconds=0.0)
     page = _FakeRegionPage()
-    collector = OpinetBrowserCollector(throttle=throttle, query_level="dong")
+    collector = OpinetBrowserCollector(throttle=throttle, query_level="dong", min_sido_count=1)
     assert await collector._read_options(page, "#SIDO_NM0") == (("11", "서울"),)
     await collector._select_value(page, "#SIDO_NM0", "11")
     await collector._select_value(page, "#SIDO_NM0", "11")
@@ -1421,6 +1421,7 @@ def _scripted_search_collector(monkeypatch, outcomes, *, max_search_requests=10_
             max_search_requests=max_search_requests,
         ),
         query_level="sigungu",
+        min_sido_count=1,
     )
     calls = []
     reloads = []

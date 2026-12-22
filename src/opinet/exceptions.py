@@ -81,6 +81,14 @@ class OpinetSchemaDriftWarning(UserWarning):
     """형식 변경을 예외 대신 알릴 때의 경고(``schema_drift="warn"`` 또는 미검증 필드만 사라짐)."""
 
 
+class OpinetIncompleteRegionsError(OpinetServerError):
+    """검색 화면의 시도·시군구 목록이 알려진 수보다 적다. 일부 지역만 모은 결과를 완전한 수집으로 내보내지 않는다."""
+
+    def __init__(self, *, level: str, found: int, expected: int) -> None:
+        super().__init__(f"Opinet browser region list is incomplete: level={level} found={found} expected>={expected}")
+        self.level, self.found, self.expected = level, found, expected
+
+
 class OpinetCheckpointBusyError(OpinetServerError):
     """다른 수집기가 같은 브라우저 체크포인트의 작성자 잠금을 소유한 상태."""
 
