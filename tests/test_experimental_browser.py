@@ -1886,3 +1886,15 @@ async def test_incomplete_sido_logs_fit_a_1000_character_receiver(caplog):
     lines = [record.getMessage() for record in caplog.records]
     assert len(lines) == 2 and all(len(line) < 1000 for line in lines)
     assert [json.loads(line.partition(": ")[2])["count"] for line in lines] == [40, 40]
+
+
+@pytest.mark.asyncio
+async def test_incomplete_sido_log_does_not_wait_for_a_stuck_page(monkeypatch, caplog):
+    class Page:
+        async def evaluate(self, _script):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(browser_module, "_REGION_STATE_TIMEOUT_SECONDS", 0.01)
+    await asyncio.wait_for(OpinetBrowserCollector()._log_incomplete_sidos(Page(), [("01", "서울")]), 3)
+    states = [json.loads(record.getMessage().partition(": ")[2]) for record in caplog.records]
+    assert states == [{"count": 1, "distinct": 1, "names": ["서울"], "error": "TimeoutError"}, {"error": "no response"}]

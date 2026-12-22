@@ -15,7 +15,7 @@ import logging
 import random
 import re
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
@@ -63,6 +63,7 @@ _REGION_STATE_JS = """() => {
     navigation: navigation && {type: navigation.type, status: navigation.responseStatus, bytes: navigation.decodedBodySize},
   };
 }"""
+_REGION_STATE_TIMEOUT_SECONDS = 5.0
 _SIDO_SELECT = re.compile(r"<select\b[^>]*\bSIDO_NM0\b[^>]*>(.*?)(</select>|\Z)", re.S | re.I)
 _OPTION = re.compile(r"<option\b([^>]*)>([^<]*)", re.I)
 _OPTION_VALUE = re.compile(r"\bvalue\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.I)
@@ -79,9 +80,10 @@ def _served_sido_state(document: str) -> dict[str, Any]:
     match = _SIDO_SELECT.search(document)
     if match:
         options = [(_OPTION_VALUE.search(attributes), name) for attributes, name in _OPTION.findall(match.group(1))]
-        names = [html.unescape(name) for value, name in options
-                 if value and any(part and part.strip() for part in value.groups())]
-        state.update(count=len(names), names=_short_names(names), select_closed=bool(match.group(2)))
+        pairs = [(next(filter(None, value.groups()), "").strip(), html.unescape(name)) for value, name in options if value]
+        pairs = [(value, name) for value, name in pairs if value]
+        state.update(count=len(pairs), distinct=len(dict(pairs)), names=_short_names([name for _, name in pairs]),
+                     select_closed=bool(match.group(2)))
     return state
 
 
@@ -1277,6 +1279,10 @@ class OpinetBrowserCollector:
             # 가격 요청과 체크포인트 저장보다 먼저 거절해야 일부 목록을 이어받지 않는다.
             sigungus = len({region.sigungu_key for region in regions})
             if sigungus < self.min_sigungu_count:
+                per_sido = Counter(sido for sido, _ in {region.sigungu_key for region in regions})
+                names = {region.sido_value: region.sido_name for region in regions}
+                _logger.warning("Opinet browser incomplete sigungu list: %s", json.dumps(
+                    {_short_names([names[value]])[0]: count for value, count in per_sido.items()}, ensure_ascii=False)[:900])
                 raise OpinetIncompleteRegionsError(level="sigungu", found=sigungus, expected=self.min_sigungu_count)
             if checkpoint is not None:
                 checkpoint.save_regions(regions)
@@ -1566,8 +1572,8 @@ class OpinetBrowserCollector:
         """시도 목록이 다 올 때까지 기다려 읽는다. 끝내 모자라면 일부만으로 진행하지 않는다."""
         try:
             await page.wait_for_function(
-                "([selector, count]) => document.readyState === 'complete' && Array.from("
-                "document.querySelector(selector)?.options ?? []).filter(o => o.value.trim() !== '').length >= count",
+                "([selector, count]) => document.readyState === 'complete' && new Set(Array.from("
+                "document.querySelector(selector)?.options ?? []).map(o => o.value.trim()).filter(v => v !== '')).size >= count",
                 arg=["#SIDO_NM0", self.min_sido_count],
                 timeout=self.timeout_ms,
             )
@@ -1575,9 +1581,10 @@ class OpinetBrowserCollector:
             if not _is_timeout(exc):
                 raise
         sidos = await self._read_options(page, "#SIDO_NM0")
-        if len(sidos) < self.min_sido_count:
+        found = len({value for value, _ in sidos})  # 같은 시도가 되풀이된 목록을 다 온 것으로 세지 않는다
+        if found < self.min_sido_count:
             await self._log_incomplete_sidos(page, sidos)
-            raise OpinetIncompleteRegionsError(level="sido", found=len(sidos), expected=self.min_sido_count)
+            raise OpinetIncompleteRegionsError(level="sido", found=found, expected=self.min_sido_count)
         return sidos
 
     async def _log_incomplete_sidos(self, page: Any, sidos: Sequence[tuple[str, str]]) -> None:
@@ -1586,9 +1593,10 @@ class OpinetBrowserCollector:
         화면과 서버 문서를 두 줄로 나누고 시도 이름만 싣는다. 받는 쪽이 줄마다 1,000자로 잘라도 두 목록이 모두 남는다.
         """
         names = [name for _, name in sidos]
-        shown: dict[str, Any] = {"count": len(names), "names": _short_names(names)}
+        shown: dict[str, Any] = {"count": len(names), "distinct": len({value for value, _ in sidos}), "names": _short_names(names)}
         try:
-            shown.update(await page.evaluate(_REGION_STATE_JS))
+            # evaluate에는 시간 제한이 없다. 화면이 멈췄어도 기록 때문에 수집이 매달리지 않게 한다.
+            shown.update(await asyncio.wait_for(page.evaluate(_REGION_STATE_JS), timeout=_REGION_STATE_TIMEOUT_SECONDS))
         except Exception as exc:
             shown["error"] = type(exc).__name__
         _log_sido_state("page", shown)
@@ -1597,7 +1605,7 @@ class OpinetBrowserCollector:
             if self._search_response is None:
                 served["error"] = "no response"
             else:
-                document = await asyncio.wait_for(self._search_response.text(), timeout=5)
+                document = await asyncio.wait_for(self._search_response.text(), timeout=_REGION_STATE_TIMEOUT_SECONDS)
                 served = _served_sido_state(document)
         except Exception as exc:
             served["error"] = type(exc).__name__

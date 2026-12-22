@@ -84,6 +84,9 @@ class BrowserCheckpoint:
             valid = (self.meta.get("version") == 1 and self.meta.get("url") == url
                      and self.meta.get("query_level") == query_level
                      and not self.meta.get("acknowledged")
+                     # 지역 목록에서 끝난 시도는 이어받을 것이 없다. 이어받으면 처음 실패한 시각이 남아, 몇 시간 뒤의
+                     # 정상 수집이 도중에 max_age를 넘겨 버려진다.
+                     and (self.meta["regions"] is not None or self.meta["requests"] > 0)
                      # 예전 버전이 일부 시도만 저장한 진행분은 이어받지 않는다.
                      and (self.meta["regions"] is None
                           or len({region["sido_value"] for region in self.meta["regions"]}) >= min_sidos)
