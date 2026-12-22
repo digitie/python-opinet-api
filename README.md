@@ -1,6 +1,6 @@
 # python-opinet-api
 
-![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)
+![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)
 ![GPL-3.0-or-later 라이선스](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)
 
 [한국석유공사(KNOC) 오피넷](https://www.opinet.co.kr) 오픈 API의 비공식 Python 클라이언트 라이브러리입니다. 전국 약 1만 2천여 개 주유소·자동차충전소의 가격 정보를 조회하고, 좌표(KATEC ↔ WGS84) 변환과 응답 데이터의 Python 네이티브 타입 변환을 자동 처리합니다. 공식 검증된 5개 엔드포인트는 `OpinetClient`가, PDF 가이드북의 미검증 17개는 `opinet.experimental.OpinetExperimentalClient`가 분리해서 제공합니다.
@@ -639,7 +639,7 @@ skill 파일은 다음을 정의합니다:
 - `pytest-cov`
 - `mypy` (선택)
 
-Python 3.11 이상 (`StrEnum`, `slots=True` 사용).
+Python 3.12 이상 (`StrEnum`, `slots=True` 사용).
 
 ---
 
