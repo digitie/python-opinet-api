@@ -88,6 +88,7 @@ context·browser 종료로 진행한다. 수집 취소가 리소스 차단 정�
 
 전국 수집은 시도 목록이 `min_sido_count`(기본 16)개 이상일 때만 진행한다. `timeout_ms`까지 기다려도 모자라면
 가격을 요청하지 않고 `OpinetIncompleteRegionsError`로 끝나며, 다음 실행은 지역 목록부터 다시 읽는다.
+이때 `Opinet browser incomplete sido list (page)`와 `(server)` 경고가 화면과 서버 문서의 시도 수·이름을 따로 남긴다.
 시도가 통합돼 실제로 줄면 이 값을 낮춘다. 시군구 하한이 필요하면 `min_sigungu_count`를 준다. 시군구는
 통합·분구로 늘고 줄므로 라이브러리는 기본값을 두지 않는다.
 

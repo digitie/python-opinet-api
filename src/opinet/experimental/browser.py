@@ -54,17 +54,42 @@ try:
 except ZoneInfoNotFoundError:
     _SEOUL = timezone(timedelta(hours=9), "Asia/Seoul")
 _REGION_STATE_JS = """() => {
-  const select = document.querySelector('#SIDO_NM0');
   const navigation = performance.getEntriesByType('navigation')[0];
   return {
-    ready: document.readyState, title: document.title, path: location.pathname,
+    ready: document.readyState, title: document.title.slice(0, 60), path: location.pathname.slice(0, 80),
     selects: document.querySelectorAll('#SIDO_NM0').length,
     sigungu_options: document.querySelector('#SIGUNGU_NM0')?.options.length ?? null,
     html_length: document.documentElement.outerHTML.length, elapsed_ms: Math.round(performance.now()),
     navigation: navigation && {type: navigation.type, status: navigation.responseStatus, bytes: navigation.decodedBodySize},
-    select: select && select.outerHTML.replace(/\\s+/g, ' ').slice(0, 1500),
   };
 }"""
+_SIDO_SELECT = re.compile(r"<select\b[^>]*\bSIDO_NM0\b[^>]*>(.*?)(</select>|\Z)", re.S | re.I)
+_OPTION = re.compile(r"<option\b([^>]*)>([^<]*)", re.I)
+_OPTION_VALUE = re.compile(r"\bvalue\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))", re.I)
+
+
+def _short_names(names: Sequence[str]) -> list[str]:
+    return [" ".join(name.split())[:16] for name in names[:24]]
+
+
+def _served_sido_state(document: str) -> dict[str, Any]:
+    """서버가 보낸 문서에서 시도 선택 상자의 옵션 수와 이름을 읽는다. 상자가 없으면 ``count``가 ``None``이다."""
+    state: dict[str, Any] = {"count": None, "names": [], "length": len(document),
+                             "document_closed": "</html>" in document.lower()}
+    match = _SIDO_SELECT.search(document)
+    if match:
+        options = [(_OPTION_VALUE.search(attributes), name) for attributes, name in _OPTION.findall(match.group(1))]
+        names = [html.unescape(name) for value, name in options
+                 if value and any(part and part.strip() for part in value.groups())]
+        state.update(count=len(names), names=_short_names(names), select_closed=bool(match.group(2)))
+    return state
+
+
+def _log_sido_state(source: str, state: Mapping[str, Any]) -> None:
+    _logger.warning("Opinet browser incomplete sido list (%s): %s", source,
+                    json.dumps(state, ensure_ascii=False, separators=(",", ":"), default=str)[:900])
+
+
 #: 검색 화면의 시도 수(2026-12 실측, 전남광주통합특별시 포함). 시도가 합쳐져 줄면 ``min_sido_count``로 낮춘다.
 SIDO_COUNT = 16
 _SEARCH_ENDPOINT = "searRgCircleAjax.do"
@@ -1556,23 +1581,27 @@ class OpinetBrowserCollector:
         return sidos
 
     async def _log_incomplete_sidos(self, page: Any, sidos: Sequence[tuple[str, str]]) -> None:
-        """서버가 일부만 보냈는지, 받은 뒤 화면에서 줄었는지 가를 상태를 남긴다. 로그인 없는 공개 화면의 지역 목록뿐이다."""
-        state: dict[str, Any] = {"options": [name for _, name in sidos]}
+        """서버가 일부만 보냈는지, 받은 뒤 화면에서 줄었는지 가를 상태를 남긴다. 로그인 없는 공개 화면의 지역 목록뿐이다.
+
+        화면과 서버 문서를 두 줄로 나누고 시도 이름만 싣는다. 받는 쪽이 줄마다 1,000자로 잘라도 두 목록이 모두 남는다.
+        """
+        names = [name for _, name in sidos]
+        shown: dict[str, Any] = {"count": len(names), "names": _short_names(names)}
         try:
-            state["page"] = await page.evaluate(_REGION_STATE_JS)
+            shown.update(await page.evaluate(_REGION_STATE_JS))
         except Exception as exc:
-            state["page_error"] = type(exc).__name__
+            shown["error"] = type(exc).__name__
+        _log_sido_state("page", shown)
+        served: dict[str, Any] = {}
         try:
-            if self._search_response is not None:
+            if self._search_response is None:
+                served["error"] = "no response"
+            else:
                 document = await asyncio.wait_for(self._search_response.text(), timeout=5)
-                match = re.search(r"<select\b[^>]*\bSIDO_NM0\b.*?(?:</select>|\Z)", document, re.S | re.I)
-                state["server"] = {
-                    "length": len(document), "closed": "</html>" in document.lower(),
-                    "select": " ".join(match.group().split())[:1500] if match else None,
-                }
+                served = _served_sido_state(document)
         except Exception as exc:
-            state["server_error"] = type(exc).__name__
-        _logger.warning("Opinet browser incomplete sido list: %s", json.dumps(state, ensure_ascii=False, default=str))
+            served["error"] = type(exc).__name__
+        _log_sido_state("server", served)
 
     async def _discover_regions(self, page: Any) -> list[BrowserRegion]:
         regions: list[BrowserRegion] = []

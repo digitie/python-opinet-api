@@ -546,11 +546,12 @@ async def test_sido_list_waits_for_every_option_or_fails(mode, caplog):
             else:
                 with pytest.raises(OpinetIncompleteRegionsError, match="level=sido found=9 expected>=16"):
                     await collector._read_sidos(page)
-                line = next(r.getMessage() for r in caplog.records if "incomplete sido list" in r.getMessage())
-                state = json.loads(line.partition(": ")[2])
-                assert state["options"] == [f"시도{i}" for i in range(1, 10)]
-                assert state["page"]["ready"] == "complete" and state["page"]["sigungu_options"] is None
-                for select in (state["page"]["select"], state["server"]["select"]):
-                    assert select.startswith("<select") and select.count("<option") == 10
+                lines = [r.getMessage() for r in caplog.records if "incomplete sido list" in r.getMessage()]
+                assert [line.partition(": ")[0].rpartition(" ")[2] for line in lines] == ["(page)", "(server)"]
+                shown, served = (json.loads(line.partition(": ")[2]) for line in lines)
+                names = [f"시도{i}" for i in range(1, 10)]
+                assert (shown["count"], shown["names"]) == (served["count"], served["names"]) == (9, names)
+                assert shown["ready"] == "complete" and shown["sigungu_options"] is None
+                assert served["select_closed"] is True and served["document_closed"] is False
         finally:
             await browser.close()
