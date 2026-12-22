@@ -1,15 +1,16 @@
 """프로세스 간 지역 재개·저장 재전달과 호출 예산을 검증한다."""
+import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import pytest
 
 from opinet.experimental import browser as module
 from opinet.experimental._browser_checkpoint import BrowserCheckpoint
-from opinet import OpinetCheckpointBusyError
+from opinet import OpinetCheckpointBusyError, OpinetIncompleteRegionsError
 from opinet.exceptions import OpinetServerError
-from test_experimental_browser import _FakeTabPage, _row, _scripted_search_collector, _wrapped_timeout, region
+from test_experimental_browser import _FakeRegionPage, _FakeTabPage, _row, _scripted_search_collector, _wrapped_timeout, region
 
 
 @pytest.mark.asyncio
@@ -36,7 +37,7 @@ async def test_resume_skips_completed_regions_and_replays_complete_without_brows
     discovery.assert_not_called()
 
     monkeypatch.setattr(module, "_load_playwright", lambda: pytest.fail("must not launch browser"))
-    replay = await module.OpinetBrowserCollector(checkpoint_path=path).collect_once()
+    replay = await module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1).collect_once()
     assert replay.collected_at == snapshot.collected_at
     assert replay.stations == snapshot.stations
     assert await resumed.pending_snapshot() == replay
@@ -65,7 +66,7 @@ def test_checkpoint_single_writer_and_request_budget_survive_reopen(tmp_path):
 @pytest.mark.asyncio
 async def test_pending_snapshot_reports_real_writer_contention_with_typed_error(tmp_path):
     path = tmp_path / "progress.sqlite3"
-    collector = module.OpinetBrowserCollector(checkpoint_path=path)
+    collector = module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1)
     owner = BrowserCheckpoint(path, url=collector.url, query_level=collector.query_level,
                               max_age=collector.checkpoint_max_age)
     try:
@@ -115,7 +116,7 @@ def test_process_death_releases_lock_and_preserves_request_budget(tmp_path):
     path = tmp_path / "progress.sqlite3"
     script = """
 import os,sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from opinet.experimental._browser_checkpoint import BrowserCheckpoint
 checkpoint=BrowserCheckpoint(Path(sys.argv[1]),url='https://www.opinet.co.kr/searRgSelect.do',query_level='sigungu',max_age=timedelta(hours=12))
@@ -141,7 +142,7 @@ async def test_replay_preserves_retries_ignores_new_request_limit_and_read_does_
     monkeypatch.setattr(collector, "_discover_regions", AsyncMock(return_value=[region]))
     snapshot = await collector.collect_page(_FakeTabPage())
     assert snapshot.region_retry_count == 1
-    limited = module.OpinetBrowserCollector(checkpoint_path=path,
+    limited = module.OpinetBrowserCollector(checkpoint_path=path, min_sido_count=1,
         throttle=module.OpinetBrowserThrottle(max_search_requests=1))
     assert await limited.pending_snapshot() == snapshot
     limited.acknowledge_snapshot(snapshot)
@@ -180,3 +181,86 @@ def test_metadata_corruption_does_not_reset_budget_or_delete_results(tmp_path):
         BrowserCheckpoint(path, **kwargs)
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT count(*) FROM results").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_with_partial_sidos_is_neither_resumed_nor_replayed(tmp_path, monkeypatch, region):
+    """예전 버전이 일부 시도만 저장한 진행분·완료분은 버리고 지역 목록부터 다시 읽는다."""
+    path = tmp_path / "progress.sqlite3"
+    old, _, _ = _scripted_search_collector(monkeypatch, [(), ()])
+    old.checkpoint_path = path
+    monkeypatch.setattr(old, "_discover_regions", AsyncMock(return_value=[region]))
+    await old.collect_page(_FakeTabPage())
+    assert await old.pending_snapshot() is not None
+
+    other = replace(region, sido_value="26", sido_name="부산")
+    collector, calls, _ = _scripted_search_collector(monkeypatch, [(), (), (), ()])
+    collector.checkpoint_path, collector.min_sido_count = path, 2
+    assert await collector.pending_snapshot() is None
+    discovery = AsyncMock(return_value=[region, other])
+    monkeypatch.setattr(collector, "_discover_regions", discovery)
+    snapshot = await collector.collect_page(_FakeTabPage())
+    discovery.assert_awaited_once()
+    assert snapshot.regions == (region, other) and len(calls) == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("level,expected", [("sido", 16), ("sigungu", 2)])
+async def test_incomplete_regions_stop_before_requests_and_checkpoint(tmp_path, monkeypatch, level, expected):
+    path = tmp_path / "progress.sqlite3"
+    collector, calls, _ = _scripted_search_collector(monkeypatch, [])
+    collector.checkpoint_path = path
+    setattr(collector, f"min_{level}_count", expected)
+    page = _FakeRegionPage()
+    with pytest.raises(OpinetIncompleteRegionsError) as raised:
+        await collector.collect_page(page)
+    assert (raised.value.level, raised.value.found, raised.value.expected) == (level, 1, expected)
+    assert calls == []
+    checkpoint = BrowserCheckpoint(path, url=collector.url, query_level=collector.query_level,
+                                   max_age=collector.checkpoint_max_age)
+    try:
+        assert checkpoint.regions() is None and checkpoint.meta["requests"] == 0
+    finally:
+        checkpoint.close()
+
+
+@pytest.mark.asyncio
+async def test_failure_before_the_region_list_does_not_age_the_next_collection(tmp_path, monkeypatch, region):
+    """목록에서 실패한 시각을 이어받으면 11시간 뒤의 정상 수집이 도중에 12시간을 넘겨 버려진다."""
+    path = tmp_path / "progress.sqlite3"
+    collector, _, _ = _scripted_search_collector(monkeypatch, [])
+    collector.checkpoint_path, collector.min_sigungu_count = path, 2
+    with pytest.raises(OpinetIncompleteRegionsError):
+        await collector.collect_page(_FakeRegionPage())
+    kwargs = dict(url=collector.url, query_level=collector.query_level, max_age=collector.checkpoint_max_age)
+    checkpoint = BrowserCheckpoint(path, **kwargs)
+    checkpoint.meta["started_at"] = (datetime.now(timezone.utc) - timedelta(hours=11)).isoformat()
+    with checkpoint.db:
+        checkpoint._save_meta()
+    checkpoint.close()
+
+    checkpoint = BrowserCheckpoint(path, **kwargs)
+    try:
+        assert datetime.now(timezone.utc) - datetime.fromisoformat(checkpoint.meta["started_at"]) < timedelta(minutes=1)
+        # 목록을 저장한 진행분은 시작 시각과 함께 이어받는다.
+        checkpoint.save_regions([region])
+        started = checkpoint.meta["started_at"]
+    finally:
+        checkpoint.close()
+    checkpoint = BrowserCheckpoint(path, **kwargs)
+    try:
+        assert checkpoint.regions() == [region] and checkpoint.meta["started_at"] == started
+    finally:
+        checkpoint.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_sigungus_are_logged_per_sido(tmp_path, monkeypatch, region, caplog):
+    collector, calls, _ = _scripted_search_collector(monkeypatch, [])
+    collector.min_sigungu_count = 4
+    monkeypatch.setattr(collector, "_discover_regions", AsyncMock(return_value=[
+        region, replace(region, sigungu_value="other"), replace(region, sido_value="26", sido_name="부산")]))
+    with pytest.raises(OpinetIncompleteRegionsError, match="level=sigungu found=3 expected>=4"):
+        await collector.collect_page(_FakeTabPage())
+    line = next(r.getMessage() for r in caplog.records if "incomplete sigungu list" in r.getMessage())
+    assert json.loads(line.partition(": ")[2]) == {region.sido_name: 2, "부산": 1} and calls == []

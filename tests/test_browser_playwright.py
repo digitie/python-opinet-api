@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from opinet.exceptions import OpinetServerError
+from opinet.exceptions import OpinetIncompleteRegionsError, OpinetServerError
 from opinet.experimental.browser import BrowserRegion, OpinetBrowserCollector, OpinetBrowserThrottle, _OS_POP_FIELDS, _collection_resource_policy
 
 
@@ -517,4 +517,69 @@ async def test_resource_policy_navigation_invalidated_block_continues_crawl(monk
             assert not page.is_closed()
         finally:
             release.set()
+            await browser.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["late", "stuck", "repeated"])
+async def test_sido_list_waits_for_every_option_or_fails(mode, caplog):
+    """문서는 다 왔는데 시도가 9개뿐이면 나머지를 기다리고, 끝내 안 오면 일부로 진행하지 않는다."""
+    api = pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
+    script = ("<script>window.addEventListener('load', () => setTimeout(() => { for (let i = 10; i <= 16; i++) "
+              "document.getElementById('SIDO_NM0').add(new Option('시도' + i, String(i))); }, 300));</script>")
+    source = ('<meta charset="utf-8"><select id="SIDO_NM0"><option value="">시/도</option>'
+              + "".join(f'<option value="{i:02d}">시도{i}</option>' for i in range(1, 10))
+              + ('<option value="09">시도9</option>' * 7 if mode == "repeated" else "")
+              + "</select>" + (script if mode == "late" else ""))
+    async with api.async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page()
+
+            async def respond(route):
+                await route.fulfill(content_type="text/html; charset=utf-8", body=source)
+
+            await page.route("**/*", respond)
+            collector = OpinetBrowserCollector(timeout_ms=5000 if mode == "late" else 1000)
+            await collector._open_search_page(page)
+            if mode == "late":
+                assert len(await collector._read_sidos(page)) == 16
+            else:
+                with pytest.raises(OpinetIncompleteRegionsError, match="level=sido found=9 expected>=16"):
+                    await collector._read_sidos(page)
+                lines = [r.getMessage() for r in caplog.records if "incomplete sido list" in r.getMessage()]
+                assert [line.partition(": ")[0].rpartition(" ")[2] for line in lines] == ["(page)", "(server)"]
+                shown, served = (json.loads(line.partition(": ")[2]) for line in lines)
+                names = [f"시도{i}" for i in range(1, 10)] + ["시도9"] * (7 if mode == "repeated" else 0)
+                assert (shown["count"], shown["names"]) == (served["count"], served["names"]) == (len(names), names)
+                assert shown["distinct"] == served["distinct"] == 9
+                assert shown["ready"] == "complete" and shown["sigungu_options"] is None
+                assert served["select_closed"] is True and served["document_closed"] is False
+        finally:
+            await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_sido_list_is_read_after_the_document_is_complete():
+    """옵션이 16개여도 문서가 아직 오는 중이면 기다린다. 화면은 load 때 목록을 고칠 수 있다."""
+    api = pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
+    source = ('<meta charset="utf-8"><select id="SIDO_NM0">'
+              + "".join(f'<option value="{i:02d}">시도{i}</option>' for i in range(1, 17)) + "</select><img src='/slow.png'>"
+              + "<script>addEventListener('load', () => document.getElementById('SIDO_NM0').add(new Option('시도17', '17')));</script>")
+    async with api.async_playwright() as playwright:
+        browser = await playwright.chromium.launch()
+        try:
+            page = await browser.new_page()
+
+            async def respond(route):
+                if route.request.url.endswith("/slow.png"):
+                    await asyncio.sleep(1)
+                    await route.fulfill(status=404)
+                else:
+                    await route.fulfill(content_type="text/html; charset=utf-8", body=source)
+
+            await page.route("**/*", respond)
+            await page.goto("https://www.opinet.co.kr/searRgSelect.do", wait_until="domcontentloaded")
+            assert len(await OpinetBrowserCollector(timeout_ms=5000)._read_sidos(page)) == 17
+        finally:
             await browser.close()

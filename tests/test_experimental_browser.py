@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
+import json
 import random
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import urlencode
@@ -775,7 +776,7 @@ class _FakeRegionPage(_FakeEvents):
 async def test_browser_region_discovery_and_selection_helpers():
     throttle = OpinetBrowserThrottle(action_min_seconds=0.0, action_max_seconds=0.0)
     page = _FakeRegionPage()
-    collector = OpinetBrowserCollector(throttle=throttle, query_level="dong")
+    collector = OpinetBrowserCollector(throttle=throttle, query_level="dong", min_sido_count=1)
     assert await collector._read_options(page, "#SIDO_NM0") == (("11", "서울"),)
     await collector._select_value(page, "#SIDO_NM0", "11")
     await collector._select_value(page, "#SIDO_NM0", "11")
@@ -1421,6 +1422,7 @@ def _scripted_search_collector(monkeypatch, outcomes, *, max_search_requests=10_
             max_search_requests=max_search_requests,
         ),
         query_level="sigungu",
+        min_sido_count=1,
     )
     calls = []
     reloads = []
@@ -1689,6 +1691,7 @@ async def test_browser_collect_page_logs_stage_progress_per_sido(monkeypatch, re
 async def test_browser_region_discovery_logs_each_sido(caplog):
     collector = OpinetBrowserCollector(
         throttle=OpinetBrowserThrottle(action_min_seconds=0.0, action_max_seconds=0.0), query_level="dong",
+        min_sido_count=1,
     )
     with caplog.at_level("INFO", logger="opinet.experimental.browser"):
         await collector._discover_regions(_FakeRegionPage())
@@ -1844,3 +1847,54 @@ async def test_region_search_reuses_one_page_without_discovery_or_retry(region, 
     assert activate.await_count == search.await_count == 2
     assert [call.kwargs["station_kind"] for call in search.call_args_list] == ["station", "lpg"]
     discover.assert_not_awaited()
+
+
+_SIDO_OPTIONS = "".join(f"<option value='{i:02d}'>\n  전남광주통합특별시{i}\n</option>" for i in range(1, 17))
+
+
+@pytest.mark.parametrize(("document", "expected"), [
+    (f'<html><select class="s" id="SIDO_NM0" name="SIDO_NM0"><option value="">시/도</option>{_SIDO_OPTIONS}</select></html>',
+     {"count": 16, "select_closed": True, "document_closed": True}),
+    # 응답이 중간에서 끊긴 경우: 앞의 옵션만 있고 상자도 문서도 닫히지 않는다.
+    (f'<html><select id="SIDO_NM0"><option value="">시/도</option>{_SIDO_OPTIONS[:_SIDO_OPTIONS.index("시10")]}',
+     {"count": 10, "select_closed": False, "document_closed": False}),
+    ("<html>점검 중</html>", {"count": None, "names": [], "document_closed": True}),
+])
+def test_served_sido_state_counts_options_with_a_value(document, expected):
+    state = browser_module._served_sido_state(document)
+    assert {key: state[key] for key in expected} == expected
+    if state["count"]:
+        assert state["names"][0] == "전남광주통합특별시1"
+
+
+@pytest.mark.asyncio
+async def test_incomplete_sido_logs_fit_a_1000_character_receiver(caplog):
+    """받는 쪽(운영은 Dagster event log)이 줄마다 1,000자로 잘라도 화면과 서버의 시도 목록이 모두 남는다."""
+    class Page:
+        async def evaluate(self, _script):
+            return {"ready": "complete", "title": "가" * 60, "path": "/" + "p" * 79, "selects": 1, "sigungu_options": 1,
+                    "html_length": 9_999_999, "elapsed_ms": 999_999,
+                    "navigation": {"type": "back_forward", "status": 200, "bytes": 9_999_999}}
+
+    class Response:
+        async def text(self):
+            return '<select id="SIDO_NM0">' + "".join(f'<option value="{i}">{"도" * 40}</option>' for i in range(40))
+
+    collector = OpinetBrowserCollector()
+    collector._search_response = Response()
+    await collector._log_incomplete_sidos(Page(), [(str(i), "도" * 40) for i in range(40)])
+    lines = [record.getMessage() for record in caplog.records]
+    assert len(lines) == 2 and all(len(line) < 1000 for line in lines)
+    assert [json.loads(line.partition(": ")[2])["count"] for line in lines] == [40, 40]
+
+
+@pytest.mark.asyncio
+async def test_incomplete_sido_log_does_not_wait_for_a_stuck_page(monkeypatch, caplog):
+    class Page:
+        async def evaluate(self, _script):
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(browser_module, "_REGION_STATE_TIMEOUT_SECONDS", 0.01)
+    await asyncio.wait_for(OpinetBrowserCollector()._log_incomplete_sidos(Page(), [("01", "서울")]), 3)
+    states = [json.loads(record.getMessage().partition(": ")[2]) for record in caplog.records]
+    assert states == [{"count": 1, "distinct": 1, "names": ["서울"], "error": "TimeoutError"}, {"error": "no response"}]

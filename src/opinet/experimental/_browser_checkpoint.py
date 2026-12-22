@@ -51,7 +51,8 @@ def _stations(payload: str) -> tuple[Any, ...]:
 class BrowserCheckpoint:
     """호출 예산·지역 목록·지역 결과·완료 시각을 원자적으로 보존한다."""
 
-    def __init__(self, path: Path, *, url: str, query_level: str, max_age: timedelta, reset: bool = True) -> None:
+    def __init__(self, path: Path, *, url: str, query_level: str, max_age: timedelta, reset: bool = True,
+                 min_sidos: int = 1) -> None:
         self.max_age = max_age
         # 같은 파일의 심볼릭 링크 별칭도 같은 잠금을 사용해야 예산 갱신이 유실되지 않는다.
         path = path.resolve()
@@ -83,6 +84,12 @@ class BrowserCheckpoint:
             valid = (self.meta.get("version") == 1 and self.meta.get("url") == url
                      and self.meta.get("query_level") == query_level
                      and not self.meta.get("acknowledged")
+                     # 지역 목록에서 끝난 시도는 이어받을 것이 없다. 이어받으면 처음 실패한 시각이 남아, 몇 시간 뒤의
+                     # 정상 수집이 도중에 max_age를 넘겨 버려진다.
+                     and (self.meta["regions"] is not None or self.meta["requests"] > 0)
+                     # 예전 버전이 일부 시도만 저장한 진행분은 이어받지 않는다.
+                     and (self.meta["regions"] is None
+                          or len({region["sido_value"] for region in self.meta["regions"]}) >= min_sidos)
                      and timedelta(0) <= now - datetime.fromisoformat(self.meta["started_at"]) < max_age)
             self.usable = valid
             if not valid and reset:
