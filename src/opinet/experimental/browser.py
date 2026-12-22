@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import html
 import importlib
+import json
 import logging
 import random
 import re
@@ -52,6 +53,18 @@ try:
     _SEOUL: ZoneInfo | timezone = ZoneInfo("Asia/Seoul")
 except ZoneInfoNotFoundError:
     _SEOUL = timezone(timedelta(hours=9), "Asia/Seoul")
+_REGION_STATE_JS = """() => {
+  const select = document.querySelector('#SIDO_NM0');
+  const navigation = performance.getEntriesByType('navigation')[0];
+  return {
+    ready: document.readyState, title: document.title, path: location.pathname,
+    selects: document.querySelectorAll('#SIDO_NM0').length,
+    sigungu_options: document.querySelector('#SIGUNGU_NM0')?.options.length ?? null,
+    html_length: document.documentElement.outerHTML.length, elapsed_ms: Math.round(performance.now()),
+    navigation: navigation && {type: navigation.type, status: navigation.responseStatus, bytes: navigation.decodedBodySize},
+    select: select && select.outerHTML.replace(/\\s+/g, ' ').slice(0, 1500),
+  };
+}"""
 #: 검색 화면의 시도 수(2026-12 실측, 전남광주통합특별시 포함). 시도가 합쳐져 줄면 ``min_sido_count``로 낮춘다.
 SIDO_COUNT = 16
 _SEARCH_ENDPOINT = "searRgCircleAjax.do"
@@ -1103,6 +1116,7 @@ class OpinetBrowserCollector:
         self.checkpoint_max_age = checkpoint_max_age
         self.min_sido_count = min_sido_count
         self.min_sigungu_count = min_sigungu_count
+        self._search_response: Any = None
         # 원천 응답·화면 형식 변경: 검증 필드면 기본 OpinetSchemaDriftError, 미검증이면 경고만.
         self.schema_drift: SchemaDriftMode = validate_schema_drift_mode(schema_drift)
         self._phase_seconds = {name: 0.0 for name in ("selection", "response", "results")}
@@ -1204,6 +1218,7 @@ class OpinetBrowserCollector:
         navigation_response = await page.goto(self.url, wait_until="domcontentloaded", timeout=self.timeout_ms)
         if navigation_response is None:
             raise OpinetServerError("Opinet browser navigation returned no response")
+        self._search_response = navigation_response
         _validate_response(navigation_response, _PAGE_ENDPOINT)
         await _reject_blocked_response(navigation_response, page=page, timeout_ms=self.timeout_ms)
         final_url = str(getattr(page, "url", self.url))
@@ -1536,8 +1551,28 @@ class OpinetBrowserCollector:
                 raise
         sidos = await self._read_options(page, "#SIDO_NM0")
         if len(sidos) < self.min_sido_count:
+            await self._log_incomplete_sidos(page, sidos)
             raise OpinetIncompleteRegionsError(level="sido", found=len(sidos), expected=self.min_sido_count)
         return sidos
+
+    async def _log_incomplete_sidos(self, page: Any, sidos: Sequence[tuple[str, str]]) -> None:
+        """서버가 일부만 보냈는지, 받은 뒤 화면에서 줄었는지 가를 상태를 남긴다. 로그인 없는 공개 화면의 지역 목록뿐이다."""
+        state: dict[str, Any] = {"options": [name for _, name in sidos]}
+        try:
+            state["page"] = await page.evaluate(_REGION_STATE_JS)
+        except Exception as exc:
+            state["page_error"] = type(exc).__name__
+        try:
+            if self._search_response is not None:
+                document = await asyncio.wait_for(self._search_response.text(), timeout=5)
+                match = re.search(r"<select\b[^>]*\bSIDO_NM0\b.*?(?:</select>|\Z)", document, re.S | re.I)
+                state["server"] = {
+                    "length": len(document), "closed": "</html>" in document.lower(),
+                    "select": " ".join(match.group().split())[:1500] if match else None,
+                }
+        except Exception as exc:
+            state["server_error"] = type(exc).__name__
+        _logger.warning("Opinet browser incomplete sido list: %s", json.dumps(state, ensure_ascii=False, default=str))
 
     async def _discover_regions(self, page: Any) -> list[BrowserRegion]:
         regions: list[BrowserRegion] = []

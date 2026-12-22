@@ -522,7 +522,7 @@ async def test_resource_policy_navigation_invalidated_block_continues_crawl(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["late", "stuck"])
-async def test_sido_list_waits_for_every_option_or_fails(mode):
+async def test_sido_list_waits_for_every_option_or_fails(mode, caplog):
     """문서는 다 왔는데 시도가 9개뿐이면 나머지를 기다리고, 끝내 안 오면 일부로 진행하지 않는다."""
     api = pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
     script = ("<script>window.addEventListener('load', () => setTimeout(() => { for (let i = 10; i <= 16; i++) "
@@ -539,12 +539,18 @@ async def test_sido_list_waits_for_every_option_or_fails(mode):
                 await route.fulfill(content_type="text/html; charset=utf-8", body=source)
 
             await page.route("**/*", respond)
-            await page.goto("https://www.opinet.co.kr/searRgSelect.do", wait_until="domcontentloaded")
-            collector = OpinetBrowserCollector(timeout_ms=5000 if mode == "late" else 500)
+            collector = OpinetBrowserCollector(timeout_ms=5000 if mode == "late" else 1000)
+            await collector._open_search_page(page)
             if mode == "late":
                 assert len(await collector._read_sidos(page)) == 16
             else:
                 with pytest.raises(OpinetIncompleteRegionsError, match="level=sido found=9 expected>=16"):
                     await collector._read_sidos(page)
+                line = next(r.getMessage() for r in caplog.records if "incomplete sido list" in r.getMessage())
+                state = json.loads(line.partition(": ")[2])
+                assert state["options"] == [f"시도{i}" for i in range(1, 10)]
+                assert state["page"]["ready"] == "complete" and state["page"]["sigungu_options"] is None
+                for select in (state["page"]["select"], state["server"]["select"]):
+                    assert select.startswith("<select") and select.count("<option") == 10
         finally:
             await browser.close()
