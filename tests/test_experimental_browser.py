@@ -1690,6 +1690,7 @@ async def test_browser_collect_page_logs_stage_progress_per_sido(monkeypatch, re
 async def test_browser_region_discovery_logs_each_sido(caplog):
     collector = OpinetBrowserCollector(
         throttle=OpinetBrowserThrottle(action_min_seconds=0.0, action_max_seconds=0.0), query_level="dong",
+        min_sido_count=1,
     )
     with caplog.at_level("INFO", logger="opinet.experimental.browser"):
         await collector._discover_regions(_FakeRegionPage())
