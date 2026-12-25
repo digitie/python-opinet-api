@@ -842,6 +842,35 @@ async def test_region_selection_waits_for_body_after_response_headers(finish_bod
             await task
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content_type", "calls"), [("text/html; charset=UTF-8", ["text"]), ("application/json", ["body"])])
+async def test_region_selection_moves_the_body_once(content_type, calls):
+    """결과 문서는 수백 KB다. 차단 확인에서 받은 본문을 다시 옮기지 않는다."""
+    moved = []
+
+    class CountingResponse(_FakeResponse):
+        async def text(self):
+            moved.append("text")
+            return "<html></html>"
+
+        async def body(self):
+            moved.append("body")
+            return b"{}"
+
+    class Page(_FakeRegionPage):
+        def expect_response(self, predicate, timeout):
+            response = CountingResponse("https://www.opinet.co.kr/searRgSelect.do", content_type=content_type)
+            assert predicate(response)
+            return _FakeResponseContext(response)
+
+        async def wait_for_function(self, _script, **_kwargs):
+            pass
+
+    collector = OpinetBrowserCollector(throttle=OpinetBrowserThrottle(action_min_seconds=0, action_max_seconds=0))
+    await collector._select_value(Page(), "#SIGUNGU_NM0", "110", parent="11")
+    assert moved == calls
+
+
 class _FakeResponse:
     def __init__(self, url, payload=None, content_type="application/json", status=200, text_body=""):
         self.url = url
@@ -1320,7 +1349,8 @@ async def test_browser_wait_and_collect_once_lifecycle(monkeypatch, region):
 
     class FakeChromium:
         async def launch(self, **options):
-            assert options == {"headless": True, "channel": "chrome"}
+            assert options == {"headless": True, "channel": "chrome",
+                               "args": ["--blink-settings=imagesEnabled=false", "--disable-remote-fonts"]}
             return FakeBrowser()
 
     class FakePlaywright:

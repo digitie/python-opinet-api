@@ -299,17 +299,17 @@ def _validate_response(response: Any, endpoint: str) -> None:
     raise OpinetServerError(f"Opinet browser response failed: HTTP {status}", status_code=status)
 
 
-async def _reject_blocked_response(response: Any, *, page: Any = None, timeout_ms: int = 30_000) -> None:
-    """차단·CAPTCHA 페이지를 정상적인 빈 결과로 처리하지 않는다."""
+async def _reject_blocked_response(response: Any, *, page: Any = None, timeout_ms: int = 30_000) -> bool:
+    """차단·CAPTCHA 페이지를 정상적인 빈 결과로 처리하지 않는다. 본문을 끝까지 받아 확인했으면 참을 돌려준다."""
     content_type = ""
     header_value = getattr(response, "header_value", None)
     if callable(header_value):
         content_type = (await header_value("content-type") or "").lower()
     if "html" not in content_type:
-        return None
+        return False
     text_method = getattr(response, "text", None)
     if not callable(text_method):
-        return None
+        return False
     try:
         body = await text_method()
     except Exception as exc:
@@ -343,6 +343,7 @@ async def _reject_blocked_response(response: Any, *, page: Any = None, timeout_m
         raise OpinetServerError("Opinet browser returned a service-unavailable page")
     if any(marker in body for marker in _BLOCKED_PAGE_MARKERS):
         raise OpinetServerError("Opinet browser response appears to be an access-block page")
+    return True
 
 
 #: Chromium이 이미 폐기한 차단 대상에 대한 Fetch.failRequest 응답.
@@ -366,6 +367,11 @@ def _is_stale_interception(error: BaseException) -> bool:
     정책 자체가 깨진 것이므로 여기에 포함하지 않는다.
     """
     return type(error).__name__ in {"Error", "ProtocolError"} and _protocol_reason(error) == _STALE_INTERCEPTION_REASON
+
+
+#: 가격 파싱에 쓰지 않는 그림과 웹 글꼴은 Chromium이 처음부터 요청하지 않게 한다. 요청을 하나씩 멈췄다 거절하면 문서마다
+#: 그림 수만큼 Chromium·Playwright·Python 사이를 오간다. 아래 CDP 차단은 media와, 이 옵션이 듣지 않을 때를 위해 남긴다.
+_VISUAL_RESOURCE_ARGS = ("--blink-settings=imagesEnabled=false", "--disable-remote-fonts")
 
 
 @asynccontextmanager
@@ -1223,7 +1229,7 @@ class OpinetBrowserCollector:
     async def _browser_page(self) -> AsyncIterator[tuple[Any, Callable[[], Awaitable[None]]]]:
         async_playwright = _load_playwright()
         async with async_playwright() as playwright:
-            launch_options: dict[str, Any] = {"headless": self.headless}
+            launch_options: dict[str, Any] = {"headless": self.headless, "args": list(_VISUAL_RESOURCE_ARGS)}
             if self.browser_channel is not None:
                 launch_options["channel"] = self.browser_channel
             browser = await playwright.chromium.launch(**launch_options)
@@ -1541,8 +1547,10 @@ class OpinetBrowserCollector:
             if response_endpoint is None:
                 raise OpinetServerError("unexpected Opinet region response URL")
             _validate_response(response, response_endpoint)
-            await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms)
-            await asyncio.wait_for(response.body(), timeout=self.timeout_ms / 1000)
+            # 결과 문서는 수백 KB다. 차단 확인이 본문을 끝까지 받았으면 다시 옮기지 않는다.
+            async with asyncio.timeout(self.timeout_ms / 1000):
+                if not await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms):
+                    await response.body()
             if response_endpoint == "sigunguGisSelect.do":
                 try:
                     sigungu_payload = await response.json()
@@ -1841,8 +1849,10 @@ class OpinetBrowserCollector:
         results_started = time.monotonic()
         self._phase_seconds["response"] += results_started - response_started
         response_endpoint = _SEARCH_ENDPOINT if _has_endpoint(str(response.url), _SEARCH_ENDPOINT) else _PAGE_ENDPOINT
-        _validate_response(response, response_endpoint)
-        await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms)
+        # 자동 조회의 응답은 지역을 고를 때 이미 확인했다.
+        if not automatic:
+            _validate_response(response, response_endpoint)
+            await _reject_blocked_response(response, page=page, timeout_ms=self.timeout_ms)
         content_type = (await response.header_value("content-type") or "").lower()
         if response_endpoint == _SEARCH_ENDPOINT or "json" in content_type:
             try:
