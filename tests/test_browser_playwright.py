@@ -10,6 +10,7 @@ from urllib.parse import parse_qs
 import pytest
 
 from opinet.exceptions import OpinetIncompleteRegionsError, OpinetServerError
+from opinet.experimental import browser as browser_module
 from opinet.experimental.browser import BrowserRegion, OpinetBrowserCollector, OpinetBrowserThrottle, _OS_POP_FIELDS, _collection_resource_policy
 
 
@@ -583,3 +584,79 @@ async def test_sido_list_is_read_after_the_document_is_complete():
             assert len(await OpinetBrowserCollector(timeout_ms=5000)._read_sidos(page)) == 17
         finally:
             await browser.close()
+
+
+@pytest.mark.asyncio
+async def test_visual_resources_are_never_requested(monkeypatch):
+    """그림과 웹 글꼴은 요청하지도, 하나씩 막지도 않는다. 읽는 값(`alt`)과 나머지 자원은 그대로다."""
+    pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
+    requested = []
+    document = ('<meta charset="utf-8"><style>@font-face{font-family:t;src:url(/f.woff2)} body{font-family:t;'
+                'background:url(/b.png)}</style><script src="/a.js"></script>시험'
+                + "".join(f'<img src="/i{index}.png" alt="상표{index}">' for index in range(30))).encode()
+
+    async def respond(reader, writer):
+        try:
+            while request := await reader.readuntil(b"\r\n\r\n"):
+                path = request.split()[1].decode()
+                requested.append(path)
+                body, kind = ((document, "text/html") if path == "/searRgSelect.do" else (b"window.ran = 1", "text/javascript"))
+                writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    commands = []
+    policy = browser_module._collection_resource_policy
+
+    def observed_policy(page):
+        create = page.context.new_cdp_session
+
+        async def new_session(target):
+            session = await create(target)
+            send = session.send
+
+            async def recorded(method, params=None):
+                commands.append(method)
+                return await send(method, params)
+
+            session.send = recorded
+            return session
+
+        monkeypatch.setattr(page.context, "new_cdp_session", new_session)
+        return policy(page)
+
+    monkeypatch.setattr(browser_module, "_collection_resource_policy", observed_policy)
+    server = await asyncio.start_server(respond, "127.0.0.1", 0)
+    origin = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    collector = OpinetBrowserCollector(throttle=browser_module.OpinetBrowserThrottle(action_min_seconds=0, action_max_seconds=0))
+    collector.url = f"{origin}/searRgSelect.do"
+    monkeypatch.setattr(browser_module, "_is_allowed_opinet_url", lambda value: value.startswith(origin))
+    try:
+        async with collector._browser_page() as (page, check):
+            await page.wait_for_load_state("load")
+            await page.evaluate("document.fonts.ready.then(() => 1)")
+            await check()
+            assert await page.evaluate("[window.ran, document.images.length, document.images[29].alt]") == [1, 30, "상표29"]
+    finally:
+        server.close()
+    assert sorted(requested) == ["/a.js", "/searRgSelect.do"]
+    assert "Fetch.failRequest" not in commands
+
+
+@pytest.mark.asyncio
+async def test_launch_options_keep_the_pointer_defaults():
+    """그림을 끄는 옵션이 Playwright의 기본 마우스 값을 덮지 않는다."""
+    api = pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
+    query = "['(hover:hover)', '(any-hover:hover)', '(pointer:fine)', '(any-pointer:fine)'].map(q => matchMedia(q).matches)"
+    seen = []
+    async with api.async_playwright() as playwright:
+        for args in ([], list(browser_module._VISUAL_RESOURCE_ARGS)):
+            browser = await playwright.chromium.launch(args=args)
+            try:
+                seen.append(await (await browser.new_page()).evaluate(query))
+            finally:
+                await browser.close()
+    assert seen[0] == seen[1]
