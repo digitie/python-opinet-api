@@ -644,3 +644,19 @@ async def test_visual_resources_are_never_requested(monkeypatch):
         server.close()
     assert sorted(requested) == ["/a.js", "/searRgSelect.do"]
     assert "Fetch.failRequest" not in commands
+
+
+@pytest.mark.asyncio
+async def test_launch_options_keep_the_pointer_defaults():
+    """그림을 끄는 옵션이 Playwright의 기본 마우스 값을 덮지 않는다."""
+    api = pytest.importorskip("playwright.async_api", reason="browser extra가 필요한 검증")
+    query = "['(hover:hover)', '(any-hover:hover)', '(pointer:fine)', '(any-pointer:fine)'].map(q => matchMedia(q).matches)"
+    seen = []
+    async with api.async_playwright() as playwright:
+        for args in ([], list(browser_module._VISUAL_RESOURCE_ARGS)):
+            browser = await playwright.chromium.launch(args=args)
+            try:
+                seen.append(await (await browser.new_page()).evaluate(query))
+            finally:
+                await browser.close()
+    assert seen[0] == seen[1]

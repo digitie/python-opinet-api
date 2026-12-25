@@ -371,7 +371,12 @@ def _is_stale_interception(error: BaseException) -> bool:
 
 #: 가격 파싱에 쓰지 않는 그림과 웹 글꼴은 Chromium이 처음부터 요청하지 않게 한다. 요청을 하나씩 멈췄다 거절하면 문서마다
 #: 그림 수만큼 Chromium·Playwright·Python 사이를 오간다. 아래 CDP 차단은 media와, 이 옵션이 듣지 않을 때를 위해 남긴다.
-_VISUAL_RESOURCE_ARGS = ("--blink-settings=imagesEnabled=false", "--disable-remote-fonts")
+#: `--blink-settings`는 마지막 하나만 듣는다. Playwright가 headless에 넘기는 마우스 값을 함께 적지 않으면 마우스 없는 컨테이너에서
+#: 화면이 터치 기기로 보인다(`test_launch_options_keep_the_pointer_defaults`).
+_VISUAL_RESOURCE_ARGS = (
+    "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4,imagesEnabled=false",
+    "--disable-remote-fonts",
+)
 
 
 @asynccontextmanager

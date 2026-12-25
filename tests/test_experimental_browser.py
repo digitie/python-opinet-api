@@ -1350,7 +1350,7 @@ async def test_browser_wait_and_collect_once_lifecycle(monkeypatch, region):
     class FakeChromium:
         async def launch(self, **options):
             assert options == {"headless": True, "channel": "chrome",
-                               "args": ["--blink-settings=imagesEnabled=false", "--disable-remote-fonts"]}
+                               "args": list(browser_module._VISUAL_RESOURCE_ARGS)}
             return FakeBrowser()
 
     class FakePlaywright:
